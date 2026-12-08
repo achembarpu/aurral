@@ -1166,6 +1166,50 @@ test("a Usenet search runs every query in one step, and says why it found nothin
   }
 });
 
+test("Usenet retries a track with its core title and keeps the original recording checks", async () => {
+  vi.spyOn(prowlarrClient, "getEnabledUsenetIndexers").mockResolvedValue([]);
+  const search = vi.spyOn(prowlarrClient, "search").mockImplementation(async (query) => {
+    if (query !== "Dead or Alive You Spin Me Round Like a Record") return [];
+    return [
+      releaseFixture({
+        guid: "original",
+        title: "Dead Or Alive - You Spin Me Round (Like a Record) - VINYL FLAC",
+        downloadUrl: "https://nzb.invalid/original",
+      }),
+      releaseFixture({
+        guid: "wrong-artist",
+        title: "Another Artist - You Spin Me Round (Like a Record) - VINYL FLAC",
+        downloadUrl: "https://nzb.invalid/wrong-artist",
+      }),
+      releaseFixture({
+        guid: "remix",
+        title: "Dead Or Alive - You Spin Me Round (Like a Record) (Club Remix) - VINYL FLAC",
+        downloadUrl: "https://nzb.invalid/remix",
+      }),
+    ];
+  });
+  const jobId = createTrackedJob(
+    downloadTracker,
+    {
+      artistName: "Dead or Alive",
+      albumName: "You Spin Me Round (Promo CD)",
+      trackName: 'You Spin Me Round (Like a Record) (Original 7" Mix)',
+      durationMs: 180000,
+    },
+    "usenet-core-title",
+  );
+  const result = await runPipeline({ phase: "search", source: "usenet", jobId });
+  assert.deepEqual(guids(result), ["original"]);
+  assert.deepEqual(
+    search.mock.calls.map(([query]) => query),
+    [
+      "Dead or Alive You Spin Me Round Promo CD",
+      "Dead or Alive You Spin Me Round Like a Record Original 7 Mix",
+      "Dead or Alive You Spin Me Round Like a Record",
+    ],
+  );
+});
+
 test("a Usenet compilation grab searches as VA and by its title, never by a track artist", async (t) => {
   vi.spyOn(prowlarrClient, "getEnabledUsenetIndexers").mockImplementation(async () => [
     musicIndexer,

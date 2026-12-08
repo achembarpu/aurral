@@ -21,6 +21,7 @@ import {
 import { isVariousArtistsCredit } from "../../../lib/artistCredit.ts";
 import {
   checkVariantCompatibility,
+  getCoreTitle,
   labelContradictions,
   prepareVariantRequest,
   type ReleaseTrack,
@@ -594,6 +595,13 @@ function resolveUsenetQueryTerms(context: UsenetSearchContext, albumGrab: boolea
   const year =
     album && artist.toLowerCase() === album.toLowerCase() ? getYear(context.releaseYear) : null;
   return { compilation, artist, trackArtist, album, track, year };
+}
+
+export function buildUsenetCoreTrackQuery(context: UsenetSearchContext) {
+  const { trackArtist, track } = resolveUsenetQueryTerms(context, false);
+  const core = newznabQueryText(getCoreTitle(context.trackName));
+  if (!trackArtist || !core || core === track) return null;
+  return `${trackArtist} ${core}`;
 }
 
 function formatProwlarrMusicQuery(artist: string, album: string, year: string | null) {
