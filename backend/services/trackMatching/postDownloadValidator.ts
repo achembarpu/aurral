@@ -40,7 +40,11 @@ import {
 } from "./nativeMatcher.ts";
 import { judgeRelease } from "./releaseJudge.ts";
 import { resolveListingFileIsrcs } from "./isrcRecording.ts";
-import { manifestIndexFor, type ReleaseManifest } from "../releaseManifest.ts";
+import {
+  manifestIndexFor,
+  sameRecordingPressingDurations,
+  type ReleaseManifest,
+} from "../releaseManifest.ts";
 import { isRequestedYoutubeAlbum, readYoutubeFile } from "./youtubeEvidence.ts";
 import { scoreTextMatch } from "../providers/metadataRanking.ts";
 import { validateParsedQuality } from "../qualityProfile.ts";
@@ -65,6 +69,7 @@ type ValidationOptions = {
   manualSelection?: boolean;
   albumImport?: boolean;
   release?: ReleaseManifest | null;
+  loadPressingRelease?: () => Promise<ReleaseManifest | null>;
   isrcRecordingMbid?: string | null;
 };
 
@@ -650,6 +655,45 @@ function evaluateDownloadedRecordingIdentity(params: {
   return { decision, reason, contradictions, verification };
 }
 
+function hasOnlyPressingDurationMismatch(
+  initial: ReturnType<typeof evaluateDownloadedRecordingIdentity>,
+) {
+  const evidence = initial.verification;
+  return (
+    initial.decision !== POST_DOWNLOAD_DECISIONS.VERIFIED &&
+    (evidence.durationGapMs ?? 0) > MATCH_POLICY.selectedDurationGapMs &&
+    evidence.titleSimilarity === 1 &&
+    evidence.artistSimilarity === 1 &&
+    initial.contradictions.every((reason) => reason === "duration")
+  );
+}
+
+async function evaluateWithPressingDurations(
+  params: Parameters<typeof evaluateDownloadedRecordingIdentity>[0],
+) {
+  const initial = evaluateDownloadedRecordingIdentity(params);
+  const { trackRequest, actual, options } = params;
+  const actualDurationMs = actual.durationMs;
+  if (
+    !trackRequest.recordingMbid ||
+    !trackRequest.releaseMbid ||
+    !actualDurationMs ||
+    !hasOnlyPressingDurationMismatch(initial)
+  )
+    return initial;
+
+  const release = options.release ?? (await options.loadPressingRelease?.());
+  if (!release) return initial;
+  const pressingDurationsMs = sameRecordingPressingDurations(trackRequest, release).filter(
+    (duration) => Math.abs(duration - actualDurationMs) <= MATCH_POLICY.selectedDurationGapMs,
+  );
+  if (!pressingDurationsMs.length) return initial;
+  return evaluateDownloadedRecordingIdentity({
+    ...params,
+    trackRequest: { ...trackRequest, pressingDurationsMs },
+  });
+}
+
 async function checkImplausibleDownloadedBitrate(
   filePath: string,
   parsed: IAudioMetadata,
@@ -794,7 +838,7 @@ export async function validateDownloadedTrackFile({
 
   // The caller resolves a folder's ISRCs once and passes each file's recording
   // here. A file without a resolved ISRC validates exactly as before.
-  const { decision, reason, contradictions, verification } = evaluateDownloadedRecordingIdentity({
+  const { decision, reason, contradictions, verification } = await evaluateWithPressingDurations({
     parsed,
     actual,
     trackRequest,
