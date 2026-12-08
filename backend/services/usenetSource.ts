@@ -14,6 +14,7 @@ import {
 import { getDownloadClient, getUsenetClient } from "./download/downloadClientSettings.ts";
 import { createSearchResultCache } from "./downloadJobs/searchResultCache.ts";
 import {
+  buildUsenetAliasQueries,
   buildUsenetCoreTrackQuery,
   buildUsenetSearchQueries,
   isAudioFile,
@@ -220,12 +221,19 @@ function nzbSource(id: NzbSourceId) {
         if (ordered().length >= MIN_CANDIDATES) break;
         await collect(query);
       }
-      const ranked = ordered();
-      if (tidarr || !track || ranked.length > 0 || lastError) return ranked;
-      const coreQuery = buildUsenetCoreTrackQuery(context);
-      if (!coreQuery || queries.includes(coreQuery)) return ranked;
-      await collect(coreQuery);
-      return ordered();
+      let ranked = ordered();
+      if (tidarr) return ranked;
+      const retries = new Set([
+        track ? buildUsenetCoreTrackQuery(context) : null,
+        ...buildUsenetAliasQueries(context, albumGrab),
+      ]);
+      for (const query of retries) {
+        if (ranked.length > 0 || lastError) break;
+        if (!query || queries.includes(query)) continue;
+        await collect(query);
+        ranked = ordered();
+      }
+      return ranked;
     }
     const ranked = await searchCandidates(
       buildUsenetSearchQueries(context, { musicSearch: indexers.length > 0, albumGrab }),
