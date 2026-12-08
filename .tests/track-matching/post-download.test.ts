@@ -293,6 +293,39 @@ test("strong original tags and matching duration verify", async () => {
   assert.ok(outcome.native?.evidence.includes("duration"));
 });
 
+test("word joiners in catalogue titles do not send an exact YouTube recording to review", async () => {
+  for (const [catalogueTitle, audioTitle, requestedMs, actualSeconds] of [
+    ["T\u2060ouching the Sky", "Touching The Sky", 185000, 185.65],
+    ["S\u2060e fue", "Se Fue", 240000, 240.215],
+  ] as const) {
+    const outcome = await validateDownloadedTrackFile({
+      request: {
+        artistName: "Rauw Alejandro",
+        trackName: catalogueTitle,
+        albumName: "Cosa nuestra",
+        durationMs: requestedMs,
+      },
+      filePath: "/staging/abc123DEF45.m4a",
+      source: "ytdlp",
+      options: {
+        parseFile: stubParseFile(
+          stubParsed(
+            { title: audioTitle, artist: "Rauw Alejandro", album: "Cosa Nuestra" },
+            actualSeconds,
+            {
+              lossless: false,
+              bitrate: 128000,
+              container: "MPEG-4",
+              codec: "AAC",
+            },
+          ),
+        ),
+      },
+    });
+    assert.equal(outcome.decision, POST_DOWNLOAD_DECISIONS.VERIFIED, catalogueTitle);
+  }
+});
+
 test("recording IDs differing only in case verify", async () => {
   const outcome = await validateDownloadedTrackFile({
     request: { ...GET_LUCKY, recordingMbid: "A1234567-0000-4000-8000-000000000000" },
