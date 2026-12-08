@@ -1259,6 +1259,182 @@ test("Prowlarr retries with the EP title or lead performer when the normal queri
   }
 });
 
+test("the tracker saves catalogue credits for a track imported under an uploader name", async (t) => {
+  const { resolveTrackSearchContext } =
+    await import("../../backend/services/downloadJobs/trackSearchContext.ts");
+  const artistId = "credited-artist";
+  const albumId = "catalogue-credits-album";
+  const recordingId = "catalogue-credits-recording";
+  const releaseId = "catalogue-credits-release";
+  await serveGroups(t, [
+    brainzmashGroup({
+      id: albumId,
+      title: "Credit Album",
+      artist: "Real Artist",
+      artistId,
+      releases: [{ id: releaseId, tracks: [{ title: "Credit Song", recordingId }] }],
+    }),
+  ]);
+  const id = createTrackedJob(
+    downloadTracker,
+    {
+      artistName: "Uploader",
+      trackName: "Real Artist - Credit Song (Audio)",
+      albumName: "Credit Album",
+      albumMbid: albumId,
+      trackMbid: recordingId,
+    },
+    "usenet-credit",
+  );
+  const credits = await resolveTrackSearchContext(trackedJob(downloadTracker, id));
+  assert.equal(credits.artistMbid, artistId);
+  assert.equal(credits.trackMbid, recordingId);
+  downloadTracker.updateMetadata(id, credits, { useResolvedNames: true });
+  const reloaded = trackedJob(downloadTracker, id);
+  assert.equal(reloaded.artistName, "Real Artist");
+  assert.equal(reloaded.trackName, "Credit Song");
+});
+
+test("Usenet keeps two plausible EP grabs ahead of oversized and low-rate listings", async () => {
+  vi.spyOn(prowlarrClient, "getEnabledUsenetIndexers").mockResolvedValue([]);
+  vi.spyOn(prowlarrClient, "search").mockImplementation(async (query) =>
+    query === "Test Band Short EP"
+      ? [
+          ["oversized", "FLAC Collection", 5600, 1],
+          ["undersized", "MP3", 14, 1],
+          ["first-usable", "FLAC", 32, 1],
+          ["other-indexer", "", 34, 2],
+        ].map(([guid, suffix, size, indexerId]) =>
+          releaseFixture({
+            guid: String(guid),
+            title: `Test Band - Short EP ${suffix}`,
+            size: Number(size) * 1024 ** 2,
+            indexerId: Number(indexerId),
+            downloadUrl: `https://nzb.invalid/${guid}`,
+          }),
+        )
+      : [],
+  );
+  const job = trackedJob(
+    downloadTracker,
+    createTrackedJob(
+      downloadTracker,
+      {
+        artistName: "Test Band",
+        albumName: "Short EP",
+        trackName: "Third Song",
+      },
+      "usenet-ep-order",
+    ),
+  );
+  const track = resolveTrack({}, job);
+  const candidates = await usenetSource.albums.search(
+    {
+      ...albumOf(null, job),
+      releaseMbid: "ep-manifest",
+      tracks: ["First Song", "Second Song", "Third Song"].map((title, index) => ({
+        title,
+        trackNumber: index + 1,
+        discNumber: 1,
+        durationMs: 390000,
+      })),
+    },
+    { track, denied: new Set(), upgrade: null },
+  );
+  assert.deepEqual(
+    candidates.slice(0, 2).map((candidate) => candidate.id),
+    ["first-usable", "other-indexer"],
+  );
+});
+
+test("Usenet only searches a linked source album when it contains the exact recording", async (t) => {
+  const recordingId = "00ffffff-1111-4111-8111-001111111111";
+  const singleId = "00ffffff-1111-4111-8111-002222222222";
+  const otherAlbumId = "00ffffff-1111-4111-8111-003333333333";
+  const sourceAlbumId = "00ffffff-1111-4111-8111-004444444444";
+  const album = (id: string, title: string, recording: string) =>
+    brainzmashGroup({
+      id,
+      title,
+      artist: "Catalogue Usenet Artist",
+      releases: [
+        { id: `${id}-edition`, tracks: [{ title: "Catalogue Song", recordingId: recording }] },
+      ],
+    });
+  const http = await serveGroups(t, [
+    album(otherAlbumId, "Same Song Different Recording", "another-recording"),
+    album(sourceAlbumId, "Source Album", recordingId),
+  ]);
+  const lookup = http.getMockImplementation();
+  assert.ok(lookup);
+  http.mockImplementation(async (url, ...args) => {
+    if (new URL(url).pathname !== `/ws/2/release-group/${singleId}`) return lookup(url, ...args);
+    return {
+      status: 200,
+      statusText: "OK",
+      headers: {},
+      data: {
+        relations: [
+          [otherAlbumId, "Same Song Different Recording"],
+          [sourceAlbumId, "Source Album"],
+        ].map(([id, title]) => ({
+          "type-id": "fcf680a9-6871-4519-8c4b-8c6549575b35",
+          direction: "forward",
+          release_group: { id, title },
+        })),
+      },
+    };
+  });
+  vi.spyOn(prowlarrClient, "getEnabledUsenetIndexers").mockResolvedValue([]);
+  const search = vi.spyOn(prowlarrClient, "search").mockImplementation(async (query) =>
+    query === "Catalogue Usenet Artist Source Album"
+      ? [
+          releaseFixture({
+            guid: "source-album",
+            title: "Catalogue Usenet Artist - Source Album FLAC",
+            downloadUrl: "https://nzb.invalid/source-album",
+          }),
+          releaseFixture({
+            guid: "wrong-artist",
+            title: "Wrong Artist - Source Album FLAC",
+            downloadUrl: "https://nzb.invalid/wrong-artist",
+          }),
+        ]
+      : [],
+  );
+  const job = trackedJob(
+    downloadTracker,
+    createTrackedJob(
+      downloadTracker,
+      {
+        artistName: "Catalogue Usenet Artist",
+        albumName: "Catalogue Song",
+        trackName: "Catalogue Song",
+        albumMbid: singleId,
+        trackMbid: recordingId,
+        albumTrackCount: 1,
+      },
+      "usenet-other-album",
+    ),
+  );
+  const track = resolveTrack({}, job);
+  const candidates = await usenetSource.albums.search(albumOf(null, job), {
+    track,
+    denied: new Set(),
+    upgrade: null,
+  });
+  assert.deepEqual(
+    candidates.map((candidate) => candidate.id),
+    ["source-album"],
+  );
+  assert.deepEqual(
+    search.mock.calls.map(([query]) => query),
+    ["Catalogue Usenet Artist Catalogue Song", "Catalogue Usenet Artist Source Album"],
+  );
+  assert.equal(track.albumMbid, singleId);
+  assert.equal(track.trackMbid, recordingId);
+});
+
 test("a Usenet compilation grab searches as VA and by its title, never by a track artist", async (t) => {
   vi.spyOn(prowlarrClient, "getEnabledUsenetIndexers").mockImplementation(async () => [
     musicIndexer,

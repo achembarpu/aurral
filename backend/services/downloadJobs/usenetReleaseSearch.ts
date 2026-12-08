@@ -554,6 +554,29 @@ export function selectRankedUsenetCandidates(
   return selected;
 }
 
+export function selectUsenetAlbumCandidates(
+  ranked: ReturnType<typeof rankUsenetReleases>,
+  limit: number,
+  albumDurationMs: number,
+) {
+  const plausible: typeof ranked = [];
+  const deferred: typeof ranked = [];
+  for (const candidate of ranked) {
+    const { size, title } = candidate.raw.release;
+    const undersizedMp3 =
+      candidate.resolvedAlbumName &&
+      albumDurationMs > 0 &&
+      size &&
+      /\bmp3\b/iu.test(title || "") &&
+      (8 * size) / albumDurationMs < 112;
+    const oversized = size && size > DEFAULT_MAX_RELEASE_SIZE_MB * 1024 ** 2;
+    (undersizedMp3 || oversized ? deferred : plausible).push(candidate);
+  }
+  const selected = selectRankedUsenetCandidates(plausible, limit);
+  if (selected.length >= limit) return selected;
+  return selected.concat(selectRankedUsenetCandidates(deferred, limit - selected.length));
+}
+
 const PROWLARR_MUSIC_QUERY = /^\{artist:/iu;
 
 // Lidarr's query title: no leading "The", no accents, and each run of

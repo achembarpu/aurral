@@ -306,6 +306,7 @@ export function clearMetadataProviderCaches() {
   musicbrainzAlbumReleasesCache.flushAll();
   musicbrainzAlbumSearchCache.flushAll();
   musicbrainzRecordingReleasesCache.flushAll();
+  sourceAlbumGroups.flushAll();
   musicbrainzTrackReleaseCache.flushAll();
   musicbrainzReleaseDetailCache.flushAll();
   metadataRefreshInflight.clear();
@@ -1247,6 +1248,57 @@ export async function lookupIds(keys: string[], { signal }: MetadataRequestOptio
 }
 
 const MUSICBRAINZ_RELEASE_BROWSE_LIMIT = 100;
+
+const releaseGroupRelationsSchema = v.looseObject({
+  relations: v.optional(
+    v.array(
+      v.looseObject({
+        "type-id": v.optional(v.string()),
+        direction: v.optional(v.string()),
+        release_group: v.optional(v.looseObject({ id: v.string(), title: v.string() })),
+      }),
+    ),
+  ),
+});
+const SINGLE_FROM_RELATION = "fcf680a9-6871-4519-8c4b-8c6549575b35";
+const sourceAlbumGroups = createCache<{ id: string; title: string }[]>(
+  MUSICBRAINZ_FALLBACK_CACHE_TTL_SECONDS,
+  500,
+);
+
+export async function getSingleSourceAlbum(groupMbid: string, recordingMbid: string) {
+  let groups = sourceAlbumGroups.get(groupMbid);
+  if (!groups) {
+    const raw = await musicbrainzGet(releaseGroupRelationsSchema, `/release-group/${groupMbid}`, {
+      inc: "release-group-rels",
+    });
+    groups = (raw.relations ?? []).flatMap((relation) =>
+      relation.direction === "forward" &&
+      relation["type-id"] === SINGLE_FROM_RELATION &&
+      relation.release_group &&
+      UUID_REGEX.test(relation.release_group.id)
+        ? [relation.release_group]
+        : [],
+    );
+    sourceAlbumGroups.set(groupMbid, groups);
+  }
+  // A single-from relationship can apply to another track on the single.
+  // Require the requested recording on an official edition of the album.
+  for (const group of groups.slice(0, 3)) {
+    const album = await getAlbumByMbid(group.id, { withFallbackReleases: true }).catch(() => null);
+    if (
+      album?.releases.some(
+        (release) =>
+          release.status === "Official" &&
+          release.tracks.some((track) =>
+            [track.recordingId, ...track.oldRecordingIds].includes(recordingMbid),
+          ),
+      )
+    )
+      return group;
+  }
+  return null;
+}
 
 const musicbrainzRecordingReleaseBrowseSchema = v.looseObject({
   "release-count": v.optional(v.number()),
