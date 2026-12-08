@@ -1,7 +1,7 @@
 import { guessArtistMbid } from "../artistMatch.ts";
 import { findTrackReleaseGroup } from "../apiClients/crossProvider.ts";
 import { searchDeezerTracks } from "../apiClients/deezer.ts";
-import { normalizeMatchText, titleSimilarity } from "../trackMatching/nativeMatcher.ts";
+import { normalizeMatchText, titleKey, titleSimilarity } from "../trackMatching/nativeMatcher.ts";
 import { withoutFeaturedArtists, withoutRemasterLabel } from "../trackMatching/titleText.ts";
 import {
   getAlbumByMbid,
@@ -555,6 +555,38 @@ function isArtistCreditedOnRelease(base: ResolvedTrack, album: ReleaseContext) {
   );
 }
 
+function catalogueRecordingCredit(base: ResolvedTrack, album: ReleaseContext, recording: string) {
+  const matches = new Map<string, { title: string; artist: NormalizedAlbum["artists"][number] }>();
+  const requested = titleKey(base.trackName);
+  for (const track of album.identityTracks ?? []) {
+    if (
+      ![track.recordingId, ...track.recordingAliases].some((id) => id?.toLowerCase() === recording)
+    )
+      continue;
+    const creditId = track.credits?.[0]?.mbid || track.artistId;
+    const artist = album.artists.find((artist) => artist.id === creditId);
+    if (!artist || isVariousArtistsCredit(artist.name, artist.id)) continue;
+    if (
+      sameVersion(base.trackName, track.title) &&
+      [track.title, `${artist.name} ${track.title}`].some((title) => titleKey(title) === requested)
+    ) {
+      matches.set(`${artist.id}\0${titleKey(track.title)}`, { title: track.title, artist });
+    }
+  }
+  return matches.size === 1 ? matches.values().next().value : null;
+}
+
+function correctUncreditedCatalogueTrack(base: ResolvedTrack, album: ReleaseContext) {
+  const recording = base.trackMbid?.toLowerCase();
+  if (!recording || isArtistCreditedOnRelease(base, album)) return;
+  const match = catalogueRecordingCredit(base, album, recording);
+  if (!match) return;
+  base.artistName = match.artist.name;
+  base.artistMbid = match.artist.id;
+  base.artistAliases = match.artist.aliases;
+  base.trackName = match.title;
+}
+
 // An album that lists the track's recording is its album under any name, so a
 // source that names another edition or a single keeps the IDs it was matched
 // to. A release that is not the artist's own, such as a compilation or a
@@ -578,6 +610,7 @@ async function verifyExistingAlbumMbid(base: ResolvedTrack) {
     clearAlbumIdentity(base);
     return none;
   }
+  correctUncreditedCatalogueTrack(base, release);
   const { renamed, credited, givesWay, recording } = compareAlbum(base, release);
   if (givesWay || !credited || !(await holdsTrack(base.albumMbid, base))) {
     clearAlbumIdentity(base);
