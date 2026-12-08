@@ -14,6 +14,7 @@ import {
 import { getDownloadClient, getUsenetClient } from "./download/downloadClientSettings.ts";
 import { createSearchResultCache } from "./downloadJobs/searchResultCache.ts";
 import {
+  buildUsenetCoreTrackQuery,
   buildUsenetSearchQueries,
   isAudioFile,
   isProwlarrMusicQuery,
@@ -210,15 +211,26 @@ function nzbSource(id: NzbSourceId) {
         return [];
       }
     };
-    for (const query of buildUsenetSearchQueries(context, {
-      musicSearch: indexers.length > 0,
-      albumGrab,
-    })) {
-      if (ordered().length >= MIN_CANDIDATES) break;
+    const collect = async (query: string) => {
       const releases = await fetchQueryReleases(query);
       mergeSearchResults(found, seen, releases.filter(allowed), releaseKey);
+    };
+    async function searchCandidates(queries: string[]) {
+      for (const query of queries) {
+        if (ordered().length >= MIN_CANDIDATES) break;
+        await collect(query);
+      }
+      const ranked = ordered();
+      if (tidarr || !track || ranked.length > 0 || lastError) return ranked;
+      const coreQuery = buildUsenetCoreTrackQuery(context);
+      if (!coreQuery || queries.includes(coreQuery)) return ranked;
+      await collect(coreQuery);
+      return ordered();
     }
-    const candidates = selectRankedUsenetCandidates(ordered(), MAX_CANDIDATES);
+    const ranked = await searchCandidates(
+      buildUsenetSearchQueries(context, { musicSearch: indexers.length > 0, albumGrab }),
+    );
+    const candidates = selectRankedUsenetCandidates(ranked, MAX_CANDIDATES);
     if (candidates.length === 0 && lastError && found.length === 0)
       throw new DownloadSourceError(`${searchLabel} search failed: ${lastError}`);
     return candidates.map(({ raw, score, resolvedAlbumName }) =>
