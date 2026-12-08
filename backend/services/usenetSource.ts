@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import * as v from "valibot";
 import { asAppError } from "../../lib/errors.ts";
+import { UUID_REGEX } from "../../lib/uuid.ts";
 import { trackSearchArtist } from "./downloadJobs/trackSearchQueries.ts";
 import {
   DownloadFailedError,
@@ -19,8 +20,10 @@ import {
   buildUsenetSearchQueries,
   isAudioFile,
   isProwlarrMusicQuery,
+  newznabQueryText,
   rankUsenetReleases,
   selectRankedUsenetCandidates,
+  selectUsenetAlbumCandidates,
   type UsenetRelease,
   type UsenetSearchContext,
 } from "./downloadJobs/usenetReleaseSearch.ts";
@@ -28,6 +31,7 @@ import { logger } from "./logger.ts";
 import { getPathMappings, resolveLocalPath } from "./pathMappings.ts";
 import { mergeSearchResults } from "./pipelineHelpers.ts";
 import { prowlarrClient } from "./prowlarrClient.ts";
+import { getRecordingReleases, getSingleSourceAlbum } from "./providers/metadataProvider.ts";
 import { orderAdvertisedQualityCandidates } from "./qualityProfileModel.ts";
 import { getQualityProfile } from "./qualityProfile.ts";
 import { releaseIdentity } from "./tidarrClient.ts";
@@ -136,6 +140,43 @@ function pendingDownload(id: string) {
   return { client: getUsenetClient(key), nzbId };
 }
 
+function sourceAlbumForSingle(track: ResolvedTrack, recordingMbid: string) {
+  const { albumMbid, albumTrackCount } = track;
+  if (albumTrackCount !== 1 || !albumMbid || !UUID_REGEX.test(albumMbid)) return null;
+  return getSingleSourceAlbum(albumMbid, recordingMbid).catch(() => null);
+}
+
+async function* otherOfficialAlbumTitles(track: ResolvedTrack, recordingMbid: string) {
+  const groups = new Set([track.albumMbid]);
+  const titles = new Set([newznabQueryText(track.albumName).toLowerCase()]);
+  const source = await sourceAlbumForSingle(track, recordingMbid);
+  if (source) {
+    groups.add(source.id);
+    titles.add(newznabQueryText(source.title).toLowerCase());
+    yield source.title;
+  }
+  const result = await getRecordingReleases(recordingMbid).catch(() => null);
+  for (const placement of result?.placements ?? []) {
+    if (placement.status !== "Official" || !placement.tracks.length) continue;
+    if (groups.has(placement.releaseGroupMbid)) continue;
+    const title = placement.releaseGroupTitle || placement.releaseTitle;
+    if (!title) continue;
+    const queryTitle = newznabQueryText(title).toLowerCase();
+    if (titles.has(queryTitle)) continue;
+    groups.add(placement.releaseGroupMbid);
+    titles.add(queryTitle);
+    yield title;
+    if (titles.size >= 4) break;
+  }
+}
+
+function completeAlbumDuration(album: AlbumQuery, track: ResolvedTrack | null) {
+  const tracks = album.tracks;
+  if (!tracks.length || (track && !album.releaseMbid)) return 0;
+  if (tracks.some((entry) => !entry.durationMs)) return 0;
+  return tracks.reduce((sum, entry) => sum + (entry.durationMs || 0), 0);
+}
+
 function nzbSource(id: NzbSourceId) {
   const tidarr = id === "tidarr";
   const label = tidarr ? "Tidarr" : "Usenet";
@@ -151,12 +192,14 @@ function nzbSource(id: NzbSourceId) {
     }: { upgrade: Upgrade; track: ResolvedTrack | null; denied: ReadonlySet<string> },
   ) {
     const albumGrab = !track;
-    const context: UsenetSearchContext = track ?? {
-      artistName: album.artist,
-      albumName: album.title,
-      albumTrackCount: album.tracks.length || null,
-      releaseTracks: album.tracks,
-    };
+    const context: UsenetSearchContext = track
+      ? { ...track, releaseTracks: album.tracks }
+      : {
+          artistName: album.artist,
+          albumName: album.title,
+          albumTrackCount: album.tracks.length || null,
+          releaseTracks: album.tracks,
+        };
     const indexers = tidarr
       ? []
       : (await prowlarrClient.getEnabledUsenetIndexers().catch(() => [])).filter(
@@ -184,10 +227,10 @@ function nzbSource(id: NzbSourceId) {
     const seen = new Set<string>();
     let lastError = "";
     // Tidarr lists an album once per quality, and every listing downloads as the same item.
-    const ordered = () => {
+    const ordered = (request = context) => {
       const identities = new Set<string>();
       return orderAdvertisedQualityCandidates(
-        rankUsenetReleases(found, context).filter(
+        rankUsenetReleases(found, request).filter(
           (entry) => entry.releaseAdmissible && (!albumGrab || entry.resolvedAlbumName),
         ),
         quality,
@@ -235,10 +278,38 @@ function nzbSource(id: NzbSourceId) {
       }
       return ranked;
     }
-    const ranked = await searchCandidates(
-      buildUsenetSearchQueries(context, { musicSearch: indexers.length > 0, albumGrab }),
-    );
-    const candidates = selectRankedUsenetCandidates(ranked, MAX_CANDIDATES);
+    async function searchOtherAlbums(request: ResolvedTrack) {
+      const { trackMbid } = request;
+      const artist = newznabQueryText(trackSearchArtist(request));
+      if (!artist || !trackMbid || !UUID_REGEX.test(trackMbid)) return [];
+      for await (const title of otherOfficialAlbumTitles(request, trackMbid)) {
+        await collect(`${artist} ${newznabQueryText(title)}`);
+        const matches = ordered({
+          ...context,
+          albumName: title,
+          releaseYear: null,
+          albumTrackCount: null,
+          releaseTracks: undefined,
+        }).filter((entry) => entry.resolvedAlbumName);
+        if (matches.length || lastError) return matches;
+      }
+      return [];
+    }
+    async function selectCandidates() {
+      const ranked = await searchCandidates(
+        buildUsenetSearchQueries(context, { musicSearch: indexers.length > 0, albumGrab }),
+      );
+      if (tidarr) return selectRankedUsenetCandidates(ranked, MAX_CANDIDATES);
+      if (track && !ranked.length && !lastError) {
+        return selectUsenetAlbumCandidates(await searchOtherAlbums(track), MAX_CANDIDATES, 0);
+      }
+      return selectUsenetAlbumCandidates(
+        ranked,
+        MAX_CANDIDATES,
+        completeAlbumDuration(album, track),
+      );
+    }
+    const candidates = await selectCandidates();
     if (candidates.length === 0 && lastError && found.length === 0)
       throw new DownloadSourceError(`${searchLabel} search failed: ${lastError}`);
     return candidates.map(({ raw, score, resolvedAlbumName }) =>
