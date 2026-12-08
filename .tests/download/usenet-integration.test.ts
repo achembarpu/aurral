@@ -1221,6 +1221,44 @@ test("Usenet retries a track with its core title and keeps the original recordin
   );
 });
 
+test("Prowlarr retries with the EP title or lead performer when the normal queries miss", async () => {
+  vi.spyOn(prowlarrClient, "getEnabledUsenetIndexers").mockResolvedValue([]);
+  for (const [request, query, title] of [
+    [
+      { artistName: "Coldplay", albumName: "The Blue Room E.P.", trackName: "See You Soon" },
+      "Coldplay Blue Room",
+      "Coldplay-The Blue Room-1999-UBE",
+    ],
+    [
+      {
+        artistName: "Gwen Stefani feat. Akon",
+        albumName: "Hip Hop The 2008 Collection",
+        trackName: "The Sweet Escape",
+      },
+      "Gwen Stefani Sweet Escape",
+      "Gwen Stefani-The Sweet Escape-Deluxe Edition-16BIT-WEB-FLAC-2006-LSM",
+    ],
+  ] as const) {
+    const search = vi.spyOn(prowlarrClient, "search").mockImplementation(async (text) =>
+      text === query
+        ? [
+            releaseFixture({ guid: "wanted", title, downloadUrl: "https://nzb.invalid/wanted" }),
+            releaseFixture({
+              guid: "unrelated",
+              title: `Unrelated Artist - ${request.trackName} FLAC`,
+              downloadUrl: "https://nzb.invalid/unrelated",
+            }),
+          ]
+        : [],
+    );
+    const jobId = createTrackedJob(downloadTracker, request, "usenet-alias-search");
+    const result = await runPipeline({ phase: "search", source: "usenet", jobId });
+    assert.deepEqual(guids(result), ["wanted"], request.trackName);
+    assert.equal(search.mock.calls.at(-1)?.[0], query);
+    search.mockRestore();
+  }
+});
+
 test("a Usenet compilation grab searches as VA and by its title, never by a track artist", async (t) => {
   vi.spyOn(prowlarrClient, "getEnabledUsenetIndexers").mockImplementation(async () => [
     musicIndexer,

@@ -273,15 +273,26 @@ function withoutCredits(title: string) {
   return withoutFeaturedArtists(String(title || "").replace(/\s*[[(][^\])]*[\])]/gu, " "));
 }
 
+function withoutEpSuffix(title: string) {
+  return title.replace(/\s+e\.?p\.?$/iu, "").trim();
+}
+
 function readReleaseRequest(context: UsenetSearchContext, normalize = (value: string) => value) {
   const compilation = context.compilation === true || isVariousArtistsCredit(context.artistName);
   const artists = (
-    compilation ? creditedArtists(context) : [context.artistName, ...(context.artistAliases || [])]
+    compilation
+      ? creditedArtists(context)
+      : [
+          context.artistName,
+          withoutFeaturedArtists(context.artistName),
+          ...(context.artistAliases || []),
+        ]
   )
     .map((name) => normalize(String(name || "").trim()))
     .filter(Boolean)
     .flatMap((name) => [name, name.replace(/^the\s+/iu, "")]);
   const albumName = normalize(readComparableAlbumName(context));
+  const coreAlbum = coreAlbumTitle(albumName);
   const trackName = normalize(String(context.trackName || "").trim());
   const versionRequest = { albumName, artists, secondaryTypes: context.secondaryTypes };
   return {
@@ -293,7 +304,7 @@ function readReleaseRequest(context: UsenetSearchContext, normalize = (value: st
     compilation,
     artists,
     albumName,
-    albums: [albumName, coreAlbumTitle(albumName)].filter(Boolean),
+    albums: [albumName, coreAlbum, withoutEpSuffix(coreAlbum)].filter(Boolean),
     trackName,
     tracks: [trackName, withoutCredits(trackName)].filter(Boolean),
   };
@@ -602,6 +613,21 @@ export function buildUsenetCoreTrackQuery(context: UsenetSearchContext) {
   const core = newznabQueryText(getCoreTitle(context.trackName));
   if (!trackArtist || !core || core === track) return null;
   return `${trackArtist} ${core}`;
+}
+
+export function buildUsenetAliasQueries(context: UsenetSearchContext, albumGrab: boolean) {
+  const { compilation, artist, track } = resolveUsenetQueryTerms(context, albumGrab);
+  const album = coreAlbumTitle(context.albumName);
+  const shortAlbum = withoutEpSuffix(album);
+  const lead = newznabQueryText(withoutFeaturedArtists(context.artistName));
+  const queries: string[] = [];
+  if (shortAlbum && shortAlbum !== album && artist) {
+    queries.push(`${artist} ${newznabQueryText(shortAlbum)}`);
+  }
+  if (track && artist && lead && lead !== artist && !compilation) {
+    queries.push(`${lead} ${track}`);
+  }
+  return queries;
 }
 
 function formatProwlarrMusicQuery(artist: string, album: string, year: string | null) {
