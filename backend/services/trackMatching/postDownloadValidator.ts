@@ -514,13 +514,15 @@ function isExactReleaseIdentity(params: {
   };
 }
 
+function hasRecordingProof(verification: VerificationResult) {
+  return verification.evidence.includes("recording-mbid") || verification.evidence.includes("isrc");
+}
+
 function hasDurationUncertainty(verification: VerificationResult, maxDurationGapMs: number) {
-  const hasRecordingProof =
-    verification.evidence.includes("recording-mbid") || verification.evidence.includes("isrc");
   return (
     verification.durationGapMs != null &&
     verification.durationGapMs > maxDurationGapMs &&
-    !hasRecordingProof
+    !hasRecordingProof(verification)
   );
 }
 
@@ -668,21 +670,34 @@ function hasOnlyPressingDurationMismatch(
   );
 }
 
+function conflictsWithPressingGroup(
+  parsed: IAudioMetadata,
+  request: ReturnType<typeof normalizeValidationRequest>,
+  verification: VerificationResult,
+) {
+  const fileGroup = readTagText(parsed.common.mbReleaseGroupId)?.toLowerCase();
+  const requestGroup = request.albumMbid?.toLowerCase();
+  return Boolean(
+    fileGroup && requestGroup && fileGroup !== requestGroup && !hasRecordingProof(verification),
+  );
+}
+
 async function evaluateWithPressingDurations(
   params: Parameters<typeof evaluateDownloadedRecordingIdentity>[0],
 ) {
   const initial = evaluateDownloadedRecordingIdentity(params);
-  const { trackRequest, actual, options } = params;
+  const { parsed, trackRequest, actual, options } = params;
   const actualDurationMs = actual.durationMs;
   if (
     !trackRequest.recordingMbid ||
     !trackRequest.releaseMbid ||
     !actualDurationMs ||
-    !hasOnlyPressingDurationMismatch(initial)
+    !hasOnlyPressingDurationMismatch(initial) ||
+    conflictsWithPressingGroup(parsed, trackRequest, initial.verification)
   )
     return initial;
 
-  const release = options.release ?? (await options.loadPressingRelease?.());
+  const release = options.release ?? (await options.loadPressingRelease?.().catch(() => null));
   if (!release) return initial;
   const pressingDurationsMs = sameRecordingPressingDurations(trackRequest, release).filter(
     (duration) => Math.abs(duration - actualDurationMs) <= MATCH_POLICY.selectedDurationGapMs,
