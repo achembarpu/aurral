@@ -1296,26 +1296,31 @@ test("the tracker saves catalogue credits for a track imported under an uploader
   assert.equal(reloaded.trackName, "Credit Song");
 });
 
-test("Usenet keeps two plausible EP grabs ahead of oversized and low-rate listings", async () => {
+test("Usenet keeps searching when early EP listings are oversized or low-rate", async () => {
   vi.spyOn(prowlarrClient, "getEnabledUsenetIndexers").mockResolvedValue([]);
-  vi.spyOn(prowlarrClient, "search").mockImplementation(async (query) =>
-    query === "Test Band Short EP"
-      ? [
-          ["oversized", "FLAC Collection", 5600, 1],
-          ["undersized", "MP3", 14, 1],
-          ["first-usable", "FLAC", 32, 1],
-          ["other-indexer", "", 34, 2],
-        ].map(([guid, suffix, size, indexerId]) =>
-          releaseFixture({
-            guid: String(guid),
-            title: `Test Band - Short EP ${suffix}`,
-            size: Number(size) * 1024 ** 2,
-            indexerId: Number(indexerId),
-            downloadUrl: `https://nzb.invalid/${guid}`,
-          }),
-        )
-      : [],
-  );
+  vi.spyOn(prowlarrClient, "search").mockImplementation(async (query) => {
+    const releases =
+      query === "Test Band Short EP"
+        ? [
+            ["oversized", "FLAC Collection", 5600, 1],
+            ["undersized", "MP3", 14, 1],
+          ]
+        : query === "Test Band Short"
+          ? [
+              ["first-usable", "FLAC", 32, 1],
+              ["other-indexer", "", 34, 2],
+            ]
+          : [];
+    return releases.map(([guid, suffix, size, indexerId]) =>
+      releaseFixture({
+        guid: String(guid),
+        title: `Test Band - Short EP ${suffix}`,
+        size: Number(size) * 1024 ** 2,
+        indexerId: Number(indexerId),
+        downloadUrl: `https://nzb.invalid/${guid}`,
+      }),
+    );
+  });
   const job = trackedJob(
     downloadTracker,
     createTrackedJob(
@@ -1348,7 +1353,7 @@ test("Usenet keeps two plausible EP grabs ahead of oversized and low-rate listin
   );
 });
 
-test("Usenet only searches a linked source album when it contains the exact recording", async (t) => {
+test("Usenet searches an EP's linked source album only when it contains the exact recording", async (t) => {
   const recordingId = "00ffffff-1111-4111-8111-001111111111";
   const singleId = "00ffffff-1111-4111-8111-002222222222";
   const otherAlbumId = "00ffffff-1111-4111-8111-003333333333";
@@ -1409,11 +1414,11 @@ test("Usenet only searches a linked source album when it contains the exact reco
       downloadTracker,
       {
         artistName: "Catalogue Usenet Artist",
-        albumName: "Catalogue Song",
+        albumName: "Catalogue EP",
         trackName: "Catalogue Song",
         albumMbid: singleId,
         trackMbid: recordingId,
-        albumTrackCount: 1,
+        albumTrackCount: 3,
       },
       "usenet-other-album",
     ),
@@ -1430,7 +1435,12 @@ test("Usenet only searches a linked source album when it contains the exact reco
   );
   assert.deepEqual(
     search.mock.calls.map(([query]) => query),
-    ["Catalogue Usenet Artist Catalogue Song", "Catalogue Usenet Artist Source Album"],
+    [
+      "Catalogue Usenet Artist Catalogue EP",
+      "Catalogue Usenet Artist Catalogue Song",
+      "Catalogue Usenet Artist Catalogue",
+      "Catalogue Usenet Artist Source Album",
+    ],
   );
   assert.equal(track.albumMbid, singleId);
   assert.equal(track.trackMbid, recordingId);

@@ -771,15 +771,21 @@ function catalogueRecordingCredit(base: ResolvedTrack, album: ReleaseContext, re
   return matches.size === 1 ? matches.values().next().value : null;
 }
 
-function correctUncreditedCatalogueTrack(base: ResolvedTrack, album: ReleaseContext) {
+function correctUncreditedCatalogueTrack(
+  base: ResolvedTrack,
+  album: ReleaseContext,
+): ResolvedTrack {
   const recording = base.trackMbid?.toLowerCase();
-  if (!recording || isArtistCreditedOnRelease(base, album)) return;
+  if (!recording || isArtistCreditedOnRelease(base, album)) return base;
   const match = catalogueRecordingCredit(base, album, recording);
-  if (!match) return;
-  base.artistName = match.artist.name;
-  base.artistMbid = match.artist.id;
-  base.artistAliases = match.artist.aliases;
-  base.trackName = match.title;
+  if (!match) return base;
+  return {
+    ...base,
+    artistName: match.artist.name,
+    artistMbid: match.artist.id,
+    artistAliases: match.artist.aliases,
+    trackName: match.title,
+  };
 }
 
 async function verifyExistingAlbumMbid(base: ResolvedTrack) {
@@ -790,7 +796,7 @@ async function verifyExistingAlbumMbid(base: ResolvedTrack) {
     clearAlbumIdentity(base);
     return { unreachable: false as const, releaseContext: null };
   }
-  correctUncreditedCatalogueTrack(base, releaseContext);
+  const creditedTrack = correctUncreditedCatalogueTrack(base, releaseContext);
   const renamed = Boolean(
     releaseContext.albumName &&
     base.albumName &&
@@ -799,12 +805,13 @@ async function verifyExistingAlbumMbid(base: ResolvedTrack) {
   // An album that lists the track's recording is the track's album under
   // any name, so a source that names another edition, a single, or a
   // compilation keeps the IDs it was matched to.
-  const otherAlbum = renamed && !matchRecording(releaseContext, base);
-  const credited = isArtistCreditedOnRelease(base, releaseContext);
-  if (otherAlbum || !credited || !(await holdsTrack(base.albumMbid, base))) {
+  const otherAlbum = renamed && !matchRecording(releaseContext, creditedTrack);
+  const credited = isArtistCreditedOnRelease(creditedTrack, releaseContext);
+  if (otherAlbum || !credited || !(await holdsTrack(base.albumMbid, creditedTrack))) {
     clearAlbumIdentity(base);
     return { unreachable: false as const, releaseContext: null };
   }
+  if (creditedTrack !== base) Object.assign(base, creditedTrack);
   if (renamed) {
     // Searches, folders, and tags follow the album name, so it is the
     // name of the album the IDs give.

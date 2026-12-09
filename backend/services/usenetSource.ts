@@ -19,6 +19,7 @@ import {
   buildUsenetCoreTrackQuery,
   buildUsenetSearchQueries,
   isAudioFile,
+  isPlausibleUsenetCandidate,
   isProwlarrMusicQuery,
   newznabQueryText,
   rankUsenetReleases,
@@ -43,6 +44,7 @@ import { isUsenetClientKey, type NzbSourceId } from "./usenetClientCommon.ts";
 
 const MIN_CANDIDATES = 2;
 const MAX_CANDIDATES = 5;
+const MAX_ALTERNATE_ALBUM_QUERIES = 3;
 const MANUAL_RESULTS = 100;
 const SKIPPED_FOLDERS = new Set(["__macosx", ".sync", ".ds_store"]);
 
@@ -145,8 +147,8 @@ function pendingDownload(id: string) {
 }
 
 function sourceAlbumForSingle(track: ResolvedTrack, recordingMbid: string) {
-  const { albumMbid, albumTrackCount } = track;
-  if (albumTrackCount !== 1 || !albumMbid || !UUID_REGEX.test(albumMbid)) return null;
+  const { albumMbid } = track;
+  if (!albumMbid || !UUID_REGEX.test(albumMbid)) return null;
   return getSingleSourceAlbum(albumMbid, recordingMbid).catch(() => null);
 }
 
@@ -161,10 +163,10 @@ async function* recordingReleasePlacements(recordingMbid: string) {
 }
 
 async function* otherOfficialAlbumTitles(track: ResolvedTrack, recordingMbid: string) {
-  const groups = new Set([track.albumMbid]);
-  const titles = new Set([newznabQueryText(track.albumName).toLowerCase()]);
+  const groups = new Set([track.albumMbid?.toLowerCase()]);
+  const titles = new Set(["", newznabQueryText(track.albumName).toLowerCase()]);
   const source = await sourceAlbumForSingle(track, recordingMbid);
-  if (source) {
+  if (source && !titles.has(newznabQueryText(source.title).toLowerCase())) {
     groups.add(source.id);
     titles.add(newznabQueryText(source.title).toLowerCase());
     yield source.title;
@@ -179,7 +181,7 @@ async function* otherOfficialAlbumTitles(track: ResolvedTrack, recordingMbid: st
     groups.add(placement.releaseGroupMbid);
     titles.add(queryTitle);
     yield title;
-    if (titles.size >= 4) break;
+    if (groups.size > MAX_ALTERNATE_ALBUM_QUERIES) break;
   }
 }
 
@@ -273,8 +275,13 @@ function nzbSource(id: NzbSourceId) {
       mergeSearchResults(found, seen, releases.filter(allowed), releaseKey);
     };
     async function searchCandidates(queries: string[]) {
+      const duration = completeAlbumDuration(album, track);
+      const plausibleCount = (ranked: ReturnType<typeof ordered>) =>
+        tidarr
+          ? ranked.length
+          : ranked.filter((candidate) => isPlausibleUsenetCandidate(candidate, duration)).length;
       for (const query of queries) {
-        if (ordered().length >= MIN_CANDIDATES) break;
+        if (plausibleCount(ordered()) >= MIN_CANDIDATES) break;
         await collect(query);
       }
       let ranked = ordered();
@@ -284,7 +291,7 @@ function nzbSource(id: NzbSourceId) {
         ...buildUsenetAliasQueries(context, albumGrab),
       ]);
       for (const query of retries) {
-        if (ranked.length > 0 || lastError) break;
+        if (plausibleCount(ranked) > 0 || lastError) break;
         if (!query || queries.includes(query)) continue;
         await collect(query);
         ranked = ordered();
