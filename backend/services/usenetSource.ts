@@ -31,7 +31,11 @@ import { logger } from "./logger.ts";
 import { getPathMappings, resolveLocalPath } from "./pathMappings.ts";
 import { mergeSearchResults } from "./pipelineHelpers.ts";
 import { prowlarrClient } from "./prowlarrClient.ts";
-import { getRecordingReleases, getSingleSourceAlbum } from "./providers/metadataProvider.ts";
+import {
+  getIsrcRecordingAliases,
+  getRecordingReleases,
+  getSingleSourceAlbum,
+} from "./providers/metadataProvider.ts";
 import { orderAdvertisedQualityCandidates } from "./qualityProfileModel.ts";
 import { getQualityProfile } from "./qualityProfile.ts";
 import { releaseIdentity } from "./tidarrClient.ts";
@@ -146,6 +150,16 @@ function sourceAlbumForSingle(track: ResolvedTrack, recordingMbid: string) {
   return getSingleSourceAlbum(albumMbid, recordingMbid).catch(() => null);
 }
 
+async function* recordingReleasePlacements(recordingMbid: string) {
+  const exact = await getRecordingReleases(recordingMbid).catch(() => null);
+  yield* exact?.placements ?? [];
+  const aliases = await getIsrcRecordingAliases(recordingMbid).catch(() => []);
+  for (const alias of aliases) {
+    const lookup = await getRecordingReleases(alias).catch(() => null);
+    yield* lookup?.placements ?? [];
+  }
+}
+
 async function* otherOfficialAlbumTitles(track: ResolvedTrack, recordingMbid: string) {
   const groups = new Set([track.albumMbid]);
   const titles = new Set([newznabQueryText(track.albumName).toLowerCase()]);
@@ -155,8 +169,7 @@ async function* otherOfficialAlbumTitles(track: ResolvedTrack, recordingMbid: st
     titles.add(newznabQueryText(source.title).toLowerCase());
     yield source.title;
   }
-  const result = await getRecordingReleases(recordingMbid).catch(() => null);
-  for (const placement of result?.placements ?? []) {
+  for await (const placement of recordingReleasePlacements(recordingMbid)) {
     if (placement.status !== "Official" || !placement.tracks.length) continue;
     if (groups.has(placement.releaseGroupMbid)) continue;
     const title = placement.releaseGroupTitle || placement.releaseTitle;

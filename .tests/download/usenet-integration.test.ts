@@ -13,6 +13,7 @@ import {
 import { brainzmashGroup, serveGroups } from "../helpers/releaseFixture.ts";
 import { OTHER_VERSION_LABELS, SAME_VERSION_LABELS } from "../track-matching/version-labels.ts";
 import { requireFixture } from "../playlists/fixtures.ts";
+import { http } from "../../lib/http.ts";
 
 const [
   isolatedState,
@@ -1433,6 +1434,90 @@ test("Usenet only searches a linked source album when it contains the exact reco
   );
   assert.equal(track.albumMbid, singleId);
   assert.equal(track.trackMbid, recordingId);
+});
+
+test("Usenet searches an official album under a duplicate ISRC recording ID", async () => {
+  const original = "10ffffff-1111-4111-8111-001111111111";
+  const duplicate = "10ffffff-1111-4111-8111-002222222222";
+  const clean = "10ffffff-1111-4111-8111-003333333333";
+  const code = "GBZZZ2400123";
+  const title = "Strict Catalogue Track";
+  const transport = vi.spyOn(http, "get").mockImplementation(async (url, options) => {
+    const { pathname } = new URL(url);
+    let data: unknown;
+    if (pathname === `/ws/2/recording/${original}`) {
+      data = { id: original, title, disambiguation: "explicit", isrcs: [code] };
+    } else if (pathname === `/ws/2/isrc/${code}`) {
+      data = {
+        recordings: [
+          { id: clean, title, disambiguation: "clean" },
+          { id: duplicate, title },
+        ],
+      };
+    } else {
+      assert.equal(pathname, "/ws/2/release");
+      const recording = options?.query?.recording;
+      assert.notEqual(recording, clean);
+      data =
+        recording === original
+          ? { releases: [] }
+          : {
+              releases: [
+                {
+                  id: "official-release",
+                  title: "Later Catalogue Album",
+                  status: "Official",
+                  "release-group": { id: "later-album", title: "Later Catalogue Album" },
+                  media: [
+                    {
+                      position: 1,
+                      tracks: [{ id: "release-track", recording: { id: duplicate } }],
+                    },
+                  ],
+                },
+              ],
+            };
+    }
+    return { status: 200, statusText: "OK", data, headers: {} };
+  });
+  vi.spyOn(prowlarrClient, "getEnabledUsenetIndexers").mockResolvedValue([]);
+  vi.spyOn(prowlarrClient, "search").mockImplementation(async (query) =>
+    query === "Catalogue Band Later Catalogue Album"
+      ? [
+          releaseFixture({
+            title: "Catalogue Band - Later Catalogue Album FLAC",
+            guid: "same-isrc-album",
+            downloadUrl: "https://nzb.invalid/same-isrc-album",
+          }),
+        ]
+      : [],
+  );
+  const job = trackedJob(
+    downloadTracker,
+    createTrackedJob(
+      downloadTracker,
+      {
+        albumName: "Original Catalogue Album",
+        artistName: "Catalogue Band",
+        trackName: title,
+        trackMbid: original,
+        albumTrackCount: 6,
+      },
+      "usenet-isrc-album",
+    ),
+  );
+  const track = resolveTrack({}, job);
+  const candidates = await usenetSource.albums.search(albumOf(null, job), {
+    track,
+    denied: new Set(),
+    upgrade: null,
+  });
+  assert.deepEqual(
+    candidates.map((entry) => entry.id),
+    ["same-isrc-album"],
+  );
+  assert.equal(transport.mock.calls.length, 4);
+  assert.equal(track.trackMbid, original);
 });
 
 test("a Usenet compilation grab searches as VA and by its title, never by a track artist", async (t) => {

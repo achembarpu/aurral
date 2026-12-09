@@ -257,6 +257,10 @@ const musicbrainzRecordingReleasesCache = createCache<RecordingReleaseLookup | n
   MUSICBRAINZ_FALLBACK_CACHE_TTL_SECONDS,
   500,
 );
+const musicbrainzIsrcAliasesCache = createCache<string[]>(
+  MUSICBRAINZ_FALLBACK_CACHE_TTL_SECONDS,
+  500,
+);
 const musicbrainzTrackReleaseCache = createCache<{
   releaseMbid: string;
   releaseGroupMbid: string | null;
@@ -306,6 +310,7 @@ export function clearMetadataProviderCaches() {
   musicbrainzAlbumReleasesCache.flushAll();
   musicbrainzAlbumSearchCache.flushAll();
   musicbrainzRecordingReleasesCache.flushAll();
+  musicbrainzIsrcAliasesCache.flushAll();
   sourceAlbumGroups.flushAll();
   musicbrainzTrackReleaseCache.flushAll();
   musicbrainzReleaseDetailCache.flushAll();
@@ -1248,6 +1253,48 @@ export async function lookupIds(keys: string[], { signal }: MetadataRequestOptio
 }
 
 const MUSICBRAINZ_RELEASE_BROWSE_LIMIT = 100;
+
+const isrcRecordingSchema = v.looseObject({
+  id: v.string(),
+  title: v.string(),
+  disambiguation: v.optional(v.string()),
+  isrcs: v.optional(v.array(v.string())),
+});
+
+const isrcLookupSchema = v.looseObject({ recordings: v.array(isrcRecordingSchema) });
+
+function isrcRecordingTitle(recording: v.InferOutput<typeof isrcRecordingSchema>) {
+  // An unqualified entry can be a duplicate of an explicit one. Keep other
+  // qualifications, such as a clean edit, to avoid suggesting that release.
+  const qualifier = recording.disambiguation?.trim().toLowerCase();
+  const title = getNormalizedText(recording.title);
+  return qualifier === "explicit" ? title : [title, qualifier].filter(Boolean).join(" ");
+}
+
+// These IDs are catalogue search hints. They never participate in verification.
+export async function getIsrcRecordingAliases(recordingMbid: string) {
+  if (!UUID_REGEX.test(recordingMbid)) return [];
+  const cached = musicbrainzIsrcAliasesCache.get(recordingMbid);
+  if (cached) return cached;
+  const recording = await musicbrainzGet(isrcRecordingSchema, `/recording/${recordingMbid}`, {
+    inc: "isrcs",
+  });
+  const codes = [...new Set(recording.isrcs ?? [])];
+  const [code] = codes;
+  if (codes.length !== 1 || !code || !/^[A-Z]{2}[A-Z0-9]{3}\d{7}$/u.test(code)) {
+    musicbrainzIsrcAliasesCache.set(recordingMbid, []);
+    return [];
+  }
+  const { recordings } = await musicbrainzGet(isrcLookupSchema, `/isrc/${code}`, {});
+  const title = isrcRecordingTitle(recording);
+  const aliases = recordings
+    .filter((entry) => entry.id !== recording.id && isrcRecordingTitle(entry) === title)
+    .map((entry) => entry.id)
+    .filter((id) => UUID_REGEX.test(id))
+    .slice(0, 2);
+  musicbrainzIsrcAliasesCache.set(recordingMbid, aliases);
+  return aliases;
+}
 
 const releaseGroupRelationsSchema = v.looseObject({
   relations: v.optional(
