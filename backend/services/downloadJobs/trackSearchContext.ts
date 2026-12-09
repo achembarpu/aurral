@@ -576,15 +576,21 @@ function catalogueRecordingCredit(base: ResolvedTrack, album: ReleaseContext, re
   return matches.size === 1 ? matches.values().next().value : null;
 }
 
-function correctUncreditedCatalogueTrack(base: ResolvedTrack, album: ReleaseContext) {
+function correctUncreditedCatalogueTrack(
+  base: ResolvedTrack,
+  album: ReleaseContext,
+): ResolvedTrack {
   const recording = base.trackMbid?.toLowerCase();
-  if (!recording || isArtistCreditedOnRelease(base, album)) return;
+  if (!recording || isArtistCreditedOnRelease(base, album)) return base;
   const match = catalogueRecordingCredit(base, album, recording);
-  if (!match) return;
-  base.artistName = match.artist.name;
-  base.artistMbid = match.artist.id;
-  base.artistAliases = match.artist.aliases;
-  base.trackName = match.title;
+  if (!match) return base;
+  return {
+    ...base,
+    artistName: match.artist.name,
+    artistMbid: match.artist.id,
+    artistAliases: match.artist.aliases,
+    trackName: match.title,
+  };
 }
 
 // An album that lists the track's recording is its album under any name, so a
@@ -610,13 +616,14 @@ async function verifyExistingAlbumMbid(base: ResolvedTrack) {
     clearAlbumIdentity(base);
     return none;
   }
-  correctUncreditedCatalogueTrack(base, release);
-  const { renamed, credited, givesWay, recording } = compareAlbum(base, release);
-  if (givesWay || !credited || !(await holdsTrack(base.albumMbid, base))) {
+  const creditedTrack = correctUncreditedCatalogueTrack(base, release);
+  const { renamed, credited, givesWay, recording } = compareAlbum(creditedTrack, release);
+  if (givesWay || !credited || !(await holdsTrack(base.albumMbid, creditedTrack))) {
     clearAlbumIdentity(base);
     base.trackMbid = recording;
     return { ...none, recording };
   }
+  if (creditedTrack !== base) Object.assign(base, creditedTrack);
   if (renamed) {
     // Searches, folders, and tags follow the album name, so it is the
     // name of the album the IDs give.
