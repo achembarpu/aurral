@@ -318,6 +318,49 @@ async function twoEditions(t: TestContext, group: string) {
   return { editions, nzbget, start, landed };
 }
 
+test.for([true, false])(
+  "SABnzbd keeps a shared release until the last job lets go and an import is still readable (%s)",
+  async (keepImport, t) => {
+    const group = `shared-sabnzbd-${keepImport}`;
+    const album = await makeAlbum(t, group);
+    const client = getDownloadClient("sabnzbd");
+    const pendingId = `sabnzbd:${group}`;
+    const otherAlbum = await makeAlbum(t, `${group}-peer`, []);
+    const peer = otherAlbum.payload.jobId;
+    for (const id of [album.payload.jobId, peer]) {
+      downloadTracker.setDownloading(id);
+      downloadTracker.updateDownloadMetadata(id, {
+        downloadSource: "usenet",
+        downloadClientId: pendingId,
+      });
+    }
+    vi.spyOn(client, "getHistoryItem").mockResolvedValue({
+      nzo_id: group,
+      status: "Completed",
+      storage: album.folder,
+    });
+    const remove = vi.spyOn(client, "deleteHistoryItem").mockResolvedValue(true);
+    const polled = stepFrom(
+      await runUsenet({ ...album.payload, phase: "poll", pendingId }),
+      "usenet",
+    );
+    assert.equal(polled.phase, "finalize");
+    assert.equal(remove.mock.calls.length, 0);
+
+    await runUsenet(polled);
+    const paths = album.ids.map((id) => trackedJob(downloadTracker, id).finalPath);
+    for (const path of paths) {
+      assert.ok(path);
+      assert.ok((await stat(path)).size > 0);
+      if (!keepImport) await rm(path);
+    }
+    assert.equal(remove.mock.calls.length, 0);
+
+    await discardSourceWork({ jobId: peer, pendingId }, usenetSource);
+    assert.equal(remove.mock.calls.length, Number(keepImport));
+  },
+);
+
 test("album grabs for two editions that pick the same Usenet release share one download, and both land", async (t) => {
   const { editions, nzbget, start, landed } = await twoEditions(t, "shared-grab");
 

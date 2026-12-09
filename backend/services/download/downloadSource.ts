@@ -139,4 +139,8 @@ export type DownloadSource = {
   }) => Promise<v.InferOutput<typeof statusResult>>;
   inFlight?: (ids: string[]) => Promise<ReadonlySet<string>>;
   discard?: (id: string) => Promise<void>;
+  // Some clients keep a completed download until Aurral verifies its import.
+  cleanupAfterImport?: (
+    id: string,
+  ) => ((canDelete: () => Promise<boolean>) => Promise<void>) | undefined;
 };

@@ -337,9 +337,11 @@ export class SabnzbdClient {
     {
       deleteFiles = false,
       historyItem = null,
+      canDelete,
     }: {
       deleteFiles?: boolean;
       historyItem?: SabnzbdJob | null;
+      canDelete?: () => Promise<boolean>;
     } = {},
   ) {
     const id = String(nzoId || "").trim();
@@ -355,14 +357,10 @@ export class SabnzbdClient {
       const others = item && !this.deletesFailedFiles(item) ? await this.otherStorages(item) : null;
       if (item && others && !sharesStorage(item, others)) {
         const category = item.category || settings.category;
-        await removeSabnzbdDownloadFolder(
-          item,
-          await this.getDownloadDirectories(category),
-          category,
-          this,
-          others,
-        );
-      }
+        const directories = await this.getDownloadDirectories(category);
+        if (canDelete && !(await canDelete())) return true;
+        await removeSabnzbdDownloadFolder(item, directories, category, this, others);
+      } else if (canDelete && !(await canDelete())) return true;
       return removeHistory();
     });
     folderCleanup = cleanup.catch(() => {});
