@@ -376,7 +376,7 @@ async function importAcceptedAlbumTrack({
   inPlace: boolean;
   preserveSource: boolean;
   album: string | null;
-  onImported?: () => void;
+  onImported?: (file: string | null) => void;
   reasons: Map<string, string>;
 }): Promise<string | null> {
   const job = downloadTracker.getJob(match.jobId);
@@ -403,9 +403,9 @@ async function importAcceptedAlbumTrack({
       album,
     });
     if (committed.cancelled) return null;
-    onImported?.();
     const updatedJob = downloadTracker.getJob(job.id);
     if (updatedJob?.status === "done") {
+      onImported?.(updatedJob.finalPath);
       recordAlbumTrackState(updatedJob, importedSource);
       return committed.result;
     }
@@ -506,7 +506,7 @@ async function importAcceptedAlbumTracks({
   inPlace: boolean;
   preserveSource: boolean;
   album: string | null;
-  onImported?: () => void;
+  onImported?: (file: string | null) => void;
   reasons: Map<string, string>;
 }) {
   const importedPaths: string[] = [];
@@ -543,7 +543,7 @@ export async function finishAlbumGrab<Payload extends PipelinePayload>(
     source: string;
     album?: string | null;
     resetFields?: Record<string, unknown>;
-    onImported?: () => void;
+    onImported?: (file: string | null) => void;
   },
 ) {
   const { filePaths, source, onImported } = options;

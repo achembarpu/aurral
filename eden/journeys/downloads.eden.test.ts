@@ -429,6 +429,12 @@ async function downloadsThrough(
   const carriers = jobs.filter((job) => job.download_source);
   assert.ok(carriers.length > 0);
   for (const job of carriers) assert.equal(job.download_source, recordedAs);
+  if (source === "sabnzbd") {
+    await until("SABnzbd's imported release to be removed", async () => {
+      const completed = await readdir(path.join(paths.downloads, "sabnzbd", "complete", "aurral"));
+      return completed.length === 0;
+    });
+  }
 }
 
 JOURNEYS.forEach(({ source, recordedAs }, index) => {
