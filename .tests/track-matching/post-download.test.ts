@@ -723,6 +723,24 @@ test("a known same-recording pressing rescues length alone during single-track v
   assert.equal((await validate(tags, "ytdlp", { loadPressingRelease }, 256.1)).valid, false);
   assert.equal(
     (
+      await validate({ ...tags, mbReleaseGroupId: "different-album" }, "usenet", {
+        release: manifest,
+      })
+    ).valid,
+    false,
+  );
+  assert.equal(
+    (
+      await validate(tags, "ytdlp", {
+        loadPressingRelease: async () => {
+          throw new Error("metadata unavailable");
+        },
+      })
+    ).decision,
+    POST_DOWNLOAD_DECISIONS.AMBIGUOUS,
+  );
+  assert.equal(
+    (
       await validate(tags, "ytdlp", {
         loadPressingRelease: async () => ({
           ...manifest,
