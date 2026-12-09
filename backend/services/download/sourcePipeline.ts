@@ -19,6 +19,7 @@ import {
 import { deferForInactiveOwner } from "../downloadJobs/playlistOwnerStatus.ts";
 import { AURRAL_FLOWS_DIR, resolveDownloadRoot } from "../downloadPaths.ts";
 import { readOnlyFolderPaths } from "../libraryFolders.ts";
+import { hasVerifiedImport, rememberImport } from "./importReceipt.ts";
 import { isLibraryScanActive, scheduleLibraryScan } from "../libraryScanWorker.ts";
 import {
   buildResolvedJobTrack as buildResolvedTrack,
@@ -169,6 +170,16 @@ const otherUsers = (sourceId: string, pendingId: string, except: ReadonlySet<str
     .getByDownloadClientId(pendingId)
     .some((job) => !except.has(job.id) && usesDownload(job, sourceId, pendingId));
 
+const pendingDownloadUsers = (sourceId: string, pendingId: string, except: ReadonlySet<string>) =>
+  downloadTracker
+    .getByDownloadClientId(pendingId)
+    .some(
+      (job) =>
+        !except.has(job.id) &&
+        job.downloadSource === sourceId &&
+        (job.status === "pending" || job.status === "downloading" || job.status === "blocked"),
+    );
+
 const deniedKey = (payload: SourcePayload, source: DownloadSource, id: string | undefined) =>
   id && fromAlbum(payload, source) ? `album:${id}` : id;
 
@@ -237,16 +248,36 @@ async function resolveDownloadedFile(directory: string, returned: string) {
   return filePath;
 }
 
-// A job is done with what its step started: the folder Aurral gave it, and
-// the source's own download once no other job takes a track from it. A
-// download Aurral imported from stays with the source, so a torrent seeds.
-// Synchronous from releasing the job to checking for others, so the last of
-// two jobs finishing at once removes the download.
+async function settleSourceHandover({
+  directory,
+  hasUsers,
+  cleanupImported,
+  discard,
+  onDiscardError,
+}: {
+  directory: string;
+  hasUsers: () => boolean;
+  cleanupImported: ReturnType<NonNullable<DownloadSource["cleanupAfterImport"]>>;
+  discard?: () => Promise<unknown>;
+  onDiscardError: (error: unknown) => void;
+}) {
+  const canDelete = async () => (await hasVerifiedImport(directory)) && !hasUsers();
+  if (cleanupImported && (await canDelete())) {
+    await cleanupImported(canDelete).catch(onDiscardError);
+  } else if (discard && !hasUsers()) {
+    await discard().catch(onDiscardError);
+  }
+  if (!hasUsers()) await cleanup(directory);
+}
+
+// Release the job's hold on its download. The last consumer cleans up the
+// shared handover. Torrents keep seeding, and SABnzbd needs a verified import.
 export async function discardSourceWork(
   payload: Pick<SourcePayload, "jobId" | "pendingId">,
   source: DownloadSource,
   {
     imported = false,
+    importPaths = [],
     except = new Set([payload.jobId]),
     onDiscardError = (error: unknown) =>
       logger.warn(source.id, "Could not remove a download", {
@@ -256,17 +287,58 @@ export async function discardSourceWork(
       }),
   }: {
     imported?: boolean;
+    importPaths?: string[];
     except?: ReadonlySet<string>;
     onDiscardError?: (error: unknown) => void;
   } = {},
 ) {
   const { pendingId } = payload;
+  const stage = stagingDir(source, payload.jobId);
+  if (pendingId)
+    return releaseSourceHandover({
+      pendingId,
+      stage,
+      source,
+      importPaths,
+      except,
+      imported,
+      onDiscardError,
+    });
   for (const jobId of except) downloadTracker.releaseDownloadClient(jobId);
-  const last = !pendingId || !otherUsers(source.id, pendingId, except);
-  await cleanup(stagingDir(source, payload.jobId));
-  if (!pendingId || !last) return;
-  if (!imported && source.discard) await source.discard(pendingId).catch(onDiscardError);
-  await cleanup(handoverDir(source, pendingId));
+  await cleanup(stage);
+}
+
+async function releaseSourceHandover({
+  pendingId,
+  stage,
+  source,
+  importPaths,
+  except,
+  imported,
+  onDiscardError,
+}: {
+  pendingId: string;
+  stage: string;
+  source: DownloadSource;
+  importPaths: string[];
+  except: ReadonlySet<string>;
+  imported: boolean;
+  onDiscardError: (error: unknown) => void;
+}) {
+  const cleanupImported = source.cleanupAfterImport?.(pendingId);
+  const directory = handoverDir(source, pendingId);
+  if (cleanupImported) {
+    for (const file of importPaths) await rememberImport(directory, file).catch(onDiscardError);
+  }
+  for (const jobId of except) downloadTracker.releaseDownloadClient(jobId);
+  const hasUsers = () =>
+    otherUsers(source.id, pendingId, except) ||
+    (Boolean(cleanupImported) && pendingDownloadUsers(source.id, pendingId, except));
+  const last = !hasUsers();
+  await cleanup(stage);
+  if (!last || hasUsers()) return;
+  const discard = imported ? undefined : source.discard?.bind(source, pendingId);
+  await settleSourceHandover({ directory, hasUsers, cleanupImported, discard, onDiscardError });
 }
 
 function startSearch(job: DownloadJob, source: DownloadSource) {
@@ -987,6 +1059,7 @@ async function handleAlbumFinalize(payload: SourcePayload, source: DownloadSourc
   const job = downloadTracker.getJob(payload.jobId);
   if (!job || job.status === "failed" || job.status === "done") return null;
   let imported = false;
+  const importPaths: string[] = [];
   const settled = { ...payload, pendingId: null };
   const next = await finishAlbumGrab(settled, {
     filePaths: await downloadedFiles(payload, source),
@@ -1004,11 +1077,12 @@ async function handleAlbumFinalize(payload: SourcePayload, source: DownloadSourc
       fallbackScanned: false,
       isrcRecordingMbid: null,
     },
-    onImported: () => {
+    onImported: (file) => {
       imported = true;
+      if (file) importPaths.push(file);
     },
   });
-  await discardSourceWork(payload, source, { imported });
+  await discardSourceWork(payload, source, { imported, importPaths });
   return next;
 }
 
@@ -1092,15 +1166,26 @@ async function commitValidatedDownload(params: {
     const committedFinalPath = inPlace
       ? filePath
       : await commitDownloadedFile(filePath, finalPath, { preserveSource: shared() });
-    await discardSourceWork(payload, source, { imported: true });
-    return finalizePipelineJobSuccess({
+    const outcome = { recorded: false };
+    const result = await finalizePipelineJobSuccess({
       downloadTracker,
       job,
       committedFinalPath,
       inPlace,
       album: candidate?.resolvedAlbumName,
       quality,
+      onSuccess: () => {
+        outcome.recorded = true;
+      },
     });
+    const importedPath = outcome.recorded
+      ? downloadTracker.getJob(job.upgradeForJobId ?? job.id)?.finalPath
+      : null;
+    await discardSourceWork(payload, source, {
+      imported: true,
+      importPaths: importedPath && !inPlace ? [importedPath] : [],
+    });
+    return result;
   });
   if (committed.cancelled) {
     await discardSourceWork(payload, source);

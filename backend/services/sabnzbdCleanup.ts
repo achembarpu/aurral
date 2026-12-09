@@ -162,6 +162,25 @@ function assertSafeAncestryMatch({
   }
 }
 
+async function removeReportedStorage(
+  target: string,
+  below: string[],
+  client: { key: string; name: string },
+  shared: boolean,
+) {
+  const entry = await fs.lstat(target);
+  if (client.key === "sabnzbd" && entry.isFile() && below.length === 0) {
+    if (shared) throw new Error(`${client.name} download file is shared with another download`);
+    await fs.unlink(target);
+    return;
+  }
+  if (!entry.isDirectory()) throw new Error(`${client.name} download folder is not a directory`);
+
+  // Only what SABnzbd reported goes recursively, so a file that lands beside it survives.
+  await fs.rm(path.join(target, ...below), { recursive: true, force: true });
+  while (below.pop()) await fs.rmdir(path.join(target, ...below));
+}
+
 export async function removeSabnzbdDownloadFolder(
   historyItem: { storage?: string | null; name?: string | null } | null | undefined,
   directories: SabnzbdDirectories,
@@ -205,13 +224,7 @@ export async function removeSabnzbdDownloadFolder(
       `${client.name} download folder is not inside ${client.name}'s completed folders`,
     );
   }
-  if (!(await fs.lstat(realTarget)).isDirectory()) {
-    throw new Error(`${client.name} download folder is not a directory`);
-  }
-
   await assertNotOverlappingLibrary(realTarget, client.name);
-
-  // Only what SABnzbd reported goes recursively, so a file that lands beside it survives.
-  await fs.rm(path.join(realTarget, ...below), { recursive: true, force: true });
-  while (below.pop()) await fs.rmdir(path.join(realTarget, ...below));
+  const shared = otherStorages.some((other) => [target, realTarget].includes(toLocal(other) ?? ""));
+  await removeReportedStorage(realTarget, below, client, shared);
 }
