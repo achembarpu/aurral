@@ -43,7 +43,9 @@ const UNDECOMPOSED_LETTERS: Record<string, string> = {
 };
 
 export function foldDiacritics(value: unknown) {
+  // Catalogue titles sometimes use a word joiner inside a word.
   return String(value || "")
+    .replaceAll("\u2060", "")
     .normalize("NFD")
     .replace(/(\p{Script=Latin})\p{M}+/gu, "$1")
     .normalize("NFC")
