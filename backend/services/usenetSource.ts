@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import * as v from "valibot";
 import { asAppError } from "../../lib/errors.ts";
+import { UUID_REGEX } from "../../lib/uuid.ts";
 import { trackSearchArtist } from "./downloadJobs/trackSearchQueries.ts";
 import {
   DownloadFailedError,
@@ -14,11 +15,16 @@ import {
 import { getDownloadClient, getUsenetClient } from "./download/downloadClientSettings.ts";
 import { createSearchResultCache } from "./downloadJobs/searchResultCache.ts";
 import {
+  buildUsenetAliasQueries,
+  buildUsenetCoreTrackQuery,
   buildUsenetSearchQueries,
   isAudioFile,
+  isPlausibleUsenetCandidate,
   isProwlarrMusicQuery,
+  newznabQueryText,
   rankUsenetReleases,
   selectRankedUsenetCandidates,
+  selectUsenetAlbumCandidates,
   type UsenetRelease,
   type UsenetSearchContext,
 } from "./downloadJobs/usenetReleaseSearch.ts";
@@ -26,6 +32,11 @@ import { logger } from "./logger.ts";
 import { getPathMappings, resolveLocalPath } from "./pathMappings.ts";
 import { mergeSearchResults } from "./pipelineHelpers.ts";
 import { prowlarrClient } from "./prowlarrClient.ts";
+import {
+  getIsrcRecordingAliases,
+  getRecordingReleases,
+  getSingleSourceAlbum,
+} from "./providers/metadataProvider.ts";
 import { orderAdvertisedQualityCandidates } from "./qualityProfileModel.ts";
 import { getQualityProfile } from "./qualityProfile.ts";
 import { releaseIdentity } from "./tidarrClient.ts";
@@ -33,6 +44,7 @@ import { isUsenetClientKey, type NzbSourceId } from "./usenetClientCommon.ts";
 
 const MIN_CANDIDATES = 2;
 const MAX_CANDIDATES = 5;
+const MAX_ALTERNATE_ALBUM_QUERIES = 3;
 const MANUAL_RESULTS = 100;
 const SKIPPED_FOLDERS = new Set(["__macosx", ".sync", ".ds_store"]);
 
@@ -134,6 +146,52 @@ function pendingDownload(id: string) {
   return { client: getUsenetClient(key), nzbId };
 }
 
+function sourceAlbumForSingle(track: ResolvedTrack, recordingMbid: string) {
+  const { albumMbid } = track;
+  if (!albumMbid || !UUID_REGEX.test(albumMbid)) return null;
+  return getSingleSourceAlbum(albumMbid, recordingMbid).catch(() => null);
+}
+
+async function* recordingReleasePlacements(recordingMbid: string) {
+  const exact = await getRecordingReleases(recordingMbid).catch(() => null);
+  yield* exact?.placements ?? [];
+  const aliases = await getIsrcRecordingAliases(recordingMbid).catch(() => []);
+  for (const alias of aliases) {
+    const lookup = await getRecordingReleases(alias).catch(() => null);
+    yield* lookup?.placements ?? [];
+  }
+}
+
+async function* otherOfficialAlbumTitles(track: ResolvedTrack, recordingMbid: string) {
+  const groups = new Set([track.albumMbid?.toLowerCase()]);
+  const titles = new Set(["", newznabQueryText(track.albumName).toLowerCase()]);
+  const source = await sourceAlbumForSingle(track, recordingMbid);
+  if (source && !titles.has(newznabQueryText(source.title).toLowerCase())) {
+    groups.add(source.id);
+    titles.add(newznabQueryText(source.title).toLowerCase());
+    yield source.title;
+  }
+  for await (const placement of recordingReleasePlacements(recordingMbid)) {
+    if (placement.status !== "Official" || !placement.tracks.length) continue;
+    if (groups.has(placement.releaseGroupMbid)) continue;
+    const title = placement.releaseGroupTitle || placement.releaseTitle;
+    if (!title) continue;
+    const queryTitle = newznabQueryText(title).toLowerCase();
+    if (titles.has(queryTitle)) continue;
+    groups.add(placement.releaseGroupMbid);
+    titles.add(queryTitle);
+    yield title;
+    if (groups.size > MAX_ALTERNATE_ALBUM_QUERIES) break;
+  }
+}
+
+function completeAlbumDuration(album: AlbumQuery, track: ResolvedTrack | null) {
+  const tracks = album.tracks;
+  if (!tracks.length || (track && !album.releaseMbid)) return 0;
+  if (tracks.some((entry) => !entry.durationMs)) return 0;
+  return tracks.reduce((sum, entry) => sum + (entry.durationMs || 0), 0);
+}
+
 function nzbSource(id: NzbSourceId) {
   const tidarr = id === "tidarr";
   const label = tidarr ? "Tidarr" : "Usenet";
@@ -149,12 +207,14 @@ function nzbSource(id: NzbSourceId) {
     }: { upgrade: Upgrade; track: ResolvedTrack | null; denied: ReadonlySet<string> },
   ) {
     const albumGrab = !track;
-    const context: UsenetSearchContext = track ?? {
-      artistName: album.artist,
-      albumName: album.title,
-      albumTrackCount: album.tracks.length || null,
-      releaseTracks: album.tracks,
-    };
+    const context: UsenetSearchContext = track
+      ? { ...track, releaseTracks: album.tracks }
+      : {
+          artistName: album.artist,
+          albumName: album.title,
+          albumTrackCount: album.tracks.length || null,
+          releaseTracks: album.tracks,
+        };
     const indexers = tidarr
       ? []
       : (await prowlarrClient.getEnabledUsenetIndexers().catch(() => [])).filter(
@@ -182,10 +242,10 @@ function nzbSource(id: NzbSourceId) {
     const seen = new Set<string>();
     let lastError = "";
     // Tidarr lists an album once per quality, and every listing downloads as the same item.
-    const ordered = () => {
+    const ordered = (request = context) => {
       const identities = new Set<string>();
       return orderAdvertisedQualityCandidates(
-        rankUsenetReleases(found, context).filter(
+        rankUsenetReleases(found, request).filter(
           (entry) => entry.releaseAdmissible && (!albumGrab || entry.resolvedAlbumName),
         ),
         quality,
@@ -210,15 +270,66 @@ function nzbSource(id: NzbSourceId) {
         return [];
       }
     };
-    for (const query of buildUsenetSearchQueries(context, {
-      musicSearch: indexers.length > 0,
-      albumGrab,
-    })) {
-      if (ordered().length >= MIN_CANDIDATES) break;
+    const collect = async (query: string) => {
       const releases = await fetchQueryReleases(query);
       mergeSearchResults(found, seen, releases.filter(allowed), releaseKey);
+    };
+    async function searchCandidates(queries: string[]) {
+      const duration = completeAlbumDuration(album, track);
+      const plausibleCount = (ranked: ReturnType<typeof ordered>) =>
+        tidarr
+          ? ranked.length
+          : ranked.filter((candidate) => isPlausibleUsenetCandidate(candidate, duration)).length;
+      for (const query of queries) {
+        if (plausibleCount(ordered()) >= MIN_CANDIDATES) break;
+        await collect(query);
+      }
+      let ranked = ordered();
+      if (tidarr) return ranked;
+      const retries = new Set([
+        track ? buildUsenetCoreTrackQuery(context) : null,
+        ...buildUsenetAliasQueries(context, albumGrab),
+      ]);
+      for (const query of retries) {
+        if (plausibleCount(ranked) > 0 || lastError) break;
+        if (!query || queries.includes(query)) continue;
+        await collect(query);
+        ranked = ordered();
+      }
+      return ranked;
     }
-    const candidates = selectRankedUsenetCandidates(ordered(), MAX_CANDIDATES);
+    async function searchOtherAlbums(request: ResolvedTrack) {
+      const { trackMbid } = request;
+      const artist = newznabQueryText(trackSearchArtist(request));
+      if (!artist || !trackMbid || !UUID_REGEX.test(trackMbid)) return [];
+      for await (const title of otherOfficialAlbumTitles(request, trackMbid)) {
+        await collect(`${artist} ${newznabQueryText(title)}`);
+        const matches = ordered({
+          ...context,
+          albumName: title,
+          releaseYear: null,
+          albumTrackCount: null,
+          releaseTracks: undefined,
+        }).filter((entry) => entry.resolvedAlbumName);
+        if (matches.length || lastError) return matches;
+      }
+      return [];
+    }
+    async function selectCandidates() {
+      const ranked = await searchCandidates(
+        buildUsenetSearchQueries(context, { musicSearch: indexers.length > 0, albumGrab }),
+      );
+      if (tidarr) return selectRankedUsenetCandidates(ranked, MAX_CANDIDATES);
+      if (track && !ranked.length && !lastError) {
+        return selectUsenetAlbumCandidates(await searchOtherAlbums(track), MAX_CANDIDATES, 0);
+      }
+      return selectUsenetAlbumCandidates(
+        ranked,
+        MAX_CANDIDATES,
+        completeAlbumDuration(album, track),
+      );
+    }
+    const candidates = await selectCandidates();
     if (candidates.length === 0 && lastError && found.length === 0)
       throw new DownloadSourceError(`${searchLabel} search failed: ${lastError}`);
     return candidates.map(({ raw, score, resolvedAlbumName }) =>

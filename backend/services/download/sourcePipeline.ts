@@ -1125,6 +1125,7 @@ function validateSourceDownloadFile(
       strict: candidate?.evaluation?.decision !== "accept",
       manualSelection: payload.manualSelection === true,
       isrcRecordingMbid: payload.isrcRecordingMbid ?? null,
+      loadPressingRelease: () => attemptRelease(payload, resolvedTrack),
     },
   });
 }

@@ -689,6 +689,112 @@ test("a YouTube title with extra uploader words goes to review instead of import
   );
 });
 
+test("a known same-recording pressing rescues length alone during single-track verification", async () => {
+  const recording = "a1234567-0000-4000-8000-000000000000";
+  const otherRecording = "b1234567-0000-4000-8000-000000000000";
+  const request = {
+    ...GET_LUCKY,
+    trackMbid: recording,
+    albumMbid: "group",
+    releaseMbid: "edition",
+  };
+  const manifest = {
+    releaseMbid: "edition",
+    releaseGroupMbid: "group",
+    title: "Random Access Memories",
+    artistNames: ["Daft Punk"],
+    compilation: false,
+    secondaryTypes: [],
+    tracks: [
+      {
+        title: "Get Lucky",
+        artists: ["Daft Punk"],
+        artistAliases: [],
+        durationMs: 248000,
+        pressingDurationsMs: [254000],
+        trackNumber: 8,
+        discNumber: 1,
+        recordingMbid: recording,
+        recordingMbidAliases: [],
+      },
+    ],
+  };
+  const validate = (
+    tags: Tags,
+    source: string,
+    options: ValidationInput["options"],
+    duration = 254,
+  ) =>
+    validateDownloadedTrackFile({
+      request,
+      candidate: { provider: { id: "abc123DEF45" } },
+      filePath: "/staging/abc123DEF45.m4a",
+      source,
+      options: {
+        ...options,
+        parseFile: stubParseFile(
+          stubParsed(tags, duration, {
+            lossless: false,
+            bitrate: 128000,
+            container: "MPEG-4",
+            codec: "AAC",
+          }),
+        ),
+      },
+    });
+  const tags = { title: "Get Lucky", artist: "Daft Punk" };
+  const loadPressingRelease = vi.fn(async () => manifest);
+  assert.equal((await validate(tags, "ytdlp", {})).decision, POST_DOWNLOAD_DECISIONS.AMBIGUOUS);
+  assert.equal(
+    (await validate(tags, "ytdlp", { loadPressingRelease })).decision,
+    POST_DOWNLOAD_DECISIONS.VERIFIED,
+  );
+  assert.equal(
+    (await validate(tags, "usenet", { release: manifest })).decision,
+    POST_DOWNLOAD_DECISIONS.VERIFIED,
+  );
+  assert.equal((await validate(tags, "ytdlp", { loadPressingRelease }, 256.1)).valid, false);
+  assert.equal(
+    (
+      await validate({ ...tags, mbReleaseGroupId: "different-album" }, "usenet", {
+        release: manifest,
+      })
+    ).valid,
+    false,
+  );
+  assert.equal(
+    (
+      await validate(tags, "ytdlp", {
+        loadPressingRelease: async () => {
+          throw new Error("metadata unavailable");
+        },
+      })
+    ).decision,
+    POST_DOWNLOAD_DECISIONS.AMBIGUOUS,
+  );
+  assert.equal(
+    (
+      await validate(tags, "ytdlp", {
+        loadPressingRelease: async () => ({
+          ...manifest,
+          tracks: manifest.tracks.map((track) => ({ ...track, recordingMbid: otherRecording })),
+        }),
+      })
+    ).valid,
+    false,
+  );
+  loadPressingRelease.mockClear();
+  for (const different of [
+    { ...tags, title: "Get Lucky (Radio Edit)" },
+    { ...tags, title: "Get Lucky (Remix)" },
+    { ...tags, mbid: otherRecording },
+    { ...tags, artist: "Cover Band" },
+  ]) {
+    assert.equal((await validate(different, "ytdlp", { loadPressingRelease })).valid, false);
+  }
+  assert.equal(loadPressingRelease.mock.calls.length, 0);
+});
+
 test("a YouTube file's artist comes from the video title when yt-dlp tagged the uploader", async () => {
   const validate = (
     request: { artistName: string; trackName: string; durationMs: number },

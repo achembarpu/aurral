@@ -802,6 +802,8 @@ const updateStmt = db.prepare(`
       error = ?,
       started_at = ?,
       completed_at = ?,
+      artist_name = ?,
+      track_name = ?,
       album_name = ?,
       reason = ?,
       artist_mbid = ?,
@@ -1783,6 +1785,8 @@ export class DownloadTracker {
     const keepQueueOrder = job.status === "pending" && !job.manualReplacementSearch ? 1 : 0;
     updateStmt.run(
       ...this._stateSqlArgs(job),
+      job.artistName,
+      job.trackName,
       ...this._trackMetadataSqlArgs(job),
       ...this._qualitySqlArgs(job),
       job.reusedLibraryFile ? 1 : 0,
@@ -2186,13 +2190,30 @@ export class DownloadTracker {
     return changed;
   }
 
-  updateMetadata(id: string, metadata: Partial<DownloadTrackInput> = {}) {
+  updateMetadata(
+    id: string,
+    metadata: Partial<DownloadTrackInput> = {},
+    { useResolvedNames = false } = {},
+  ) {
     const job = this.getJob(id);
     if (!job || typeof metadata !== "object") return false;
     const textChanged = this._applyTextAndPositionMetadata(job, metadata);
     const listChanged = this._applyListAndDurationMetadata(job, metadata);
-    const changed = textChanged || listChanged;
+    const namesChanged = useResolvedNames && this._applyResolvedNames(job, metadata);
+    const changed = textChanged || listChanged || namesChanged;
     if (changed) this._update(job);
+    return changed;
+  }
+
+  _applyResolvedNames(job: DownloadJob, metadata: Partial<DownloadTrackInput>) {
+    let changed = false;
+    for (const key of ["artistName", "trackName"] as const) {
+      const name = metadata[key]?.trim();
+      if (name && name !== job[key]) {
+        job[key] = name;
+        changed = true;
+      }
+    }
     return changed;
   }
 

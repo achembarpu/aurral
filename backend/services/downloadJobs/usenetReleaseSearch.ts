@@ -21,6 +21,7 @@ import {
 import { isVariousArtistsCredit } from "../../../lib/artistCredit.ts";
 import {
   checkVariantCompatibility,
+  getCoreTitle,
   labelContradictions,
   prepareVariantRequest,
   type ReleaseTrack,
@@ -32,6 +33,8 @@ const AUDIO_CATEGORY_MIN = 3000;
 const AUDIO_CATEGORY_MAX = 3999;
 const AUDIO_VIDEO_CATEGORY = 3020;
 const DEFAULT_MAX_RELEASE_SIZE_MB = 2500;
+// An archive can hide some overhead, so stay below the 128 kbps audio floor.
+const MIN_PLAUSIBLE_MP3_KBPS = 112;
 const AUDIO_FORMAT_MARKER = /\b(?:flac|mp3|aac|m4a|ogg|wav|opus|alac|ape|wma|lossless)\b/u;
 const VIDEO_RESOLUTION_MARKER = /\b(?:720|1080|2160)p\b/u;
 const VIDEO_CODEC_OR_SOURCE_MARKER = /\b(?:x264|x265|h264|h265|hevc|hdtv|web dl|webdl|webrip)\b/u;
@@ -272,15 +275,26 @@ function withoutCredits(title: string) {
   return withoutFeaturedArtists(String(title || "").replace(/\s*[[(][^\])]*[\])]/gu, " "));
 }
 
+function withoutEpSuffix(title: string) {
+  return title.replace(/\s+e\.?p\.?$/iu, "").trim();
+}
+
 function readReleaseRequest(context: UsenetSearchContext, normalize = (value: string) => value) {
   const compilation = context.compilation === true || isVariousArtistsCredit(context.artistName);
   const artists = (
-    compilation ? creditedArtists(context) : [context.artistName, ...(context.artistAliases || [])]
+    compilation
+      ? creditedArtists(context)
+      : [
+          context.artistName,
+          withoutFeaturedArtists(context.artistName),
+          ...(context.artistAliases || []),
+        ]
   )
     .map((name) => normalize(String(name || "").trim()))
     .filter(Boolean)
     .flatMap((name) => [name, name.replace(/^the\s+/iu, "")]);
   const albumName = normalize(readComparableAlbumName(context));
+  const coreAlbum = coreAlbumTitle(albumName);
   const trackName = normalize(String(context.trackName || "").trim());
   const versionRequest = { albumName, artists, secondaryTypes: context.secondaryTypes };
   return {
@@ -292,7 +306,7 @@ function readReleaseRequest(context: UsenetSearchContext, normalize = (value: st
     compilation,
     artists,
     albumName,
-    albums: [albumName, coreAlbumTitle(albumName)].filter(Boolean),
+    albums: [albumName, coreAlbum, withoutEpSuffix(coreAlbum)].filter(Boolean),
     trackName,
     tracks: [trackName, withoutCredits(trackName)].filter(Boolean),
   };
@@ -542,6 +556,33 @@ export function selectRankedUsenetCandidates(
   return selected;
 }
 
+export function isPlausibleUsenetCandidate(
+  candidate: ReturnType<typeof rankUsenetReleases>[number],
+  albumDurationMs: number,
+) {
+  const { size, title } = candidate.raw.release;
+  if (!size) return true;
+  if (size > DEFAULT_MAX_RELEASE_SIZE_MB * 1024 ** 2) return false;
+  const isAlbumMp3 =
+    candidate.resolvedAlbumName && !candidate.scores.track && /\bmp3\b/iu.test(title || "");
+  return !isAlbumMp3 || !albumDurationMs || (8 * size) / albumDurationMs >= MIN_PLAUSIBLE_MP3_KBPS;
+}
+
+export function selectUsenetAlbumCandidates(
+  ranked: ReturnType<typeof rankUsenetReleases>,
+  limit: number,
+  albumDurationMs: number,
+) {
+  const plausible: typeof ranked = [];
+  const deferred: typeof ranked = [];
+  for (const candidate of ranked) {
+    (isPlausibleUsenetCandidate(candidate, albumDurationMs) ? plausible : deferred).push(candidate);
+  }
+  const selected = selectRankedUsenetCandidates(plausible, limit);
+  if (selected.length >= limit) return selected;
+  return selected.concat(selectRankedUsenetCandidates(deferred, limit - selected.length));
+}
+
 const PROWLARR_MUSIC_QUERY = /^\{artist:/iu;
 
 // Lidarr's query title: no leading "The", no accents, and each run of
@@ -594,6 +635,28 @@ function resolveUsenetQueryTerms(context: UsenetSearchContext, albumGrab: boolea
   const year =
     album && artist.toLowerCase() === album.toLowerCase() ? getYear(context.releaseYear) : null;
   return { compilation, artist, trackArtist, album, track, year };
+}
+
+export function buildUsenetCoreTrackQuery(context: UsenetSearchContext) {
+  const { trackArtist, track } = resolveUsenetQueryTerms(context, false);
+  const core = newznabQueryText(getCoreTitle(context.trackName));
+  if (!trackArtist || !core || core === track) return null;
+  return `${trackArtist} ${core}`;
+}
+
+export function buildUsenetAliasQueries(context: UsenetSearchContext, albumGrab: boolean) {
+  const { compilation, artist, track } = resolveUsenetQueryTerms(context, albumGrab);
+  const album = coreAlbumTitle(context.albumName);
+  const shortAlbum = withoutEpSuffix(album);
+  const lead = newznabQueryText(withoutFeaturedArtists(context.artistName));
+  const queries: string[] = [];
+  if (shortAlbum && shortAlbum !== album && artist) {
+    queries.push(`${artist} ${newznabQueryText(shortAlbum)}`);
+  }
+  if (track && artist && lead && lead !== artist && !compilation) {
+    queries.push(`${lead} ${track}`);
+  }
+  return queries;
 }
 
 function formatProwlarrMusicQuery(artist: string, album: string, year: string | null) {

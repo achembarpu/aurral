@@ -270,6 +270,14 @@ const musicbrainzRecordingReleasesCache = createCache<RecordingReleaseLookup | n
   MUSICBRAINZ_FALLBACK_CACHE_TTL_SECONDS,
   500,
 );
+const musicbrainzIsrcAliasesCache = createCache<string[]>(
+  MUSICBRAINZ_FALLBACK_CACHE_TTL_SECONDS,
+  500,
+);
+const musicbrainzSourceAlbumGroupsCache = createCache<{ id: string; title: string }[]>(
+  MUSICBRAINZ_FALLBACK_CACHE_TTL_SECONDS,
+  500,
+);
 const musicbrainzTrackReleaseCache = createCache<{
   releaseMbid: string;
   releaseGroupMbid: string | null;
@@ -283,6 +291,9 @@ const musicbrainzArtistInflight: InflightRequests<NormalizedArtist | null> = new
 const musicbrainzAlbumReleasesInflight: InflightRequests<NormalizedRelease[]> = new Map();
 const musicbrainzAlbumInflight: InflightRequests<NormalizedAlbum | null> = new Map();
 const musicbrainzRecordingReleasesInflight: InflightRequests<RecordingReleaseLookup | null> =
+  new Map();
+const musicbrainzIsrcAliasesInflight: InflightRequests<string[]> = new Map();
+const musicbrainzSourceAlbumGroupsInflight: InflightRequests<{ id: string; title: string }[]> =
   new Map();
 const musicbrainzReleaseByTrackInflight: InflightRequests<{
   releaseMbid: string;
@@ -319,6 +330,8 @@ export function clearMetadataProviderCaches() {
   musicbrainzAlbumReleasesCache.flushAll();
   musicbrainzAlbumSearchCache.flushAll();
   musicbrainzRecordingReleasesCache.flushAll();
+  musicbrainzIsrcAliasesCache.flushAll();
+  musicbrainzSourceAlbumGroupsCache.flushAll();
   musicbrainzTrackReleaseCache.flushAll();
   musicbrainzReleaseDetailCache.flushAll();
   metadataRefreshInflight.clear();
@@ -326,6 +339,8 @@ export function clearMetadataProviderCaches() {
   musicbrainzAlbumReleasesInflight.clear();
   musicbrainzAlbumInflight.clear();
   musicbrainzRecordingReleasesInflight.clear();
+  musicbrainzIsrcAliasesInflight.clear();
+  musicbrainzSourceAlbumGroupsInflight.clear();
   musicbrainzReleaseByTrackInflight.clear();
   musicbrainzReleaseDetailInflight.clear();
 }
@@ -1313,6 +1328,125 @@ export async function lookupIds(keys: string[], { signal }: MetadataRequestOptio
 }
 
 const MUSICBRAINZ_RELEASE_BROWSE_LIMIT = 100;
+
+const isrcRecordingSchema = v.looseObject({
+  id: v.string(),
+  title: v.string(),
+  disambiguation: v.optional(v.string()),
+  isrcs: v.optional(v.array(v.string())),
+});
+
+const isrcLookupSchema = v.looseObject({ recordings: v.array(isrcRecordingSchema) });
+
+function isrcRecordingTitle(recording: v.InferOutput<typeof isrcRecordingSchema>) {
+  // An unqualified entry can be a duplicate of an explicit one. Keep other
+  // qualifications, such as a clean edit, to avoid suggesting that release.
+  const qualifier = recording.disambiguation?.trim().toLowerCase();
+  const title = getNormalizedText(recording.title);
+  return qualifier === "explicit" ? title : [title, qualifier].filter(Boolean).join(" ");
+}
+
+async function lookupIsrcRecordingAliases(recordingMbid: string, signal: AbortSignal) {
+  const recording = await musicbrainzGet(
+    isrcRecordingSchema,
+    `/recording/${recordingMbid}`,
+    { inc: "isrcs" },
+    { signal },
+  );
+  const codes = [...new Set((recording.isrcs ?? []).map((code) => code.trim().toUpperCase()))];
+  const [code] = codes;
+  if (codes.length !== 1 || !code || !/^[A-Z]{2}[A-Z0-9]{3}\d{7}$/u.test(code)) return [];
+  const { recordings } = await musicbrainzGet(isrcLookupSchema, `/isrc/${code}`, {}, { signal });
+  const title = isrcRecordingTitle(recording);
+  const aliases = new Set(
+    recordings
+      .filter((entry) => isrcRecordingTitle(entry) === title)
+      .map((entry) => entry.id.toLowerCase())
+      .filter((id) => UUID_REGEX.test(id)),
+  );
+  aliases.delete(recording.id.toLowerCase());
+  aliases.delete(recordingMbid);
+  return [...aliases].slice(0, 2);
+}
+
+// Keep these catalogue IDs at the search boundary.
+export async function getIsrcRecordingAliases(recordingMbid: string) {
+  const id = recordingMbid.toLowerCase();
+  if (!UUID_REGEX.test(id)) return [];
+  const cached = musicbrainzIsrcAliasesCache.get(id);
+  if (cached) return cached;
+  const aliases = await runSharedInflight(musicbrainzIsrcAliasesInflight, id, (signal) =>
+    lookupIsrcRecordingAliases(id, signal),
+  );
+  musicbrainzIsrcAliasesCache.set(id, aliases);
+  return aliases;
+}
+
+const releaseGroupRelationsSchema = v.looseObject({
+  relations: v.optional(
+    v.array(
+      v.looseObject({
+        "type-id": v.optional(v.string()),
+        direction: v.optional(v.string()),
+        release_group: v.optional(v.looseObject({ id: v.string(), title: v.string() })),
+      }),
+    ),
+  ),
+});
+// MusicBrainz's stable release group relationship type for singles and EPs.
+const SINGLE_FROM_RELATION = "fcf680a9-6871-4519-8c4b-8c6549575b35";
+
+async function lookupSourceAlbumGroups(groupMbid: string, signal: AbortSignal) {
+  const raw = await musicbrainzGet(
+    releaseGroupRelationsSchema,
+    `/release-group/${groupMbid}`,
+    { inc: "release-group-rels" },
+    { signal },
+  );
+  return (raw.relations ?? []).flatMap((relation) =>
+    relation.direction === "forward" &&
+    relation["type-id"] === SINGLE_FROM_RELATION &&
+    relation.release_group &&
+    UUID_REGEX.test(relation.release_group.id)
+      ? [relation.release_group]
+      : [],
+  );
+}
+
+async function getSourceAlbumGroups(groupMbid: string) {
+  const id = groupMbid.toLowerCase();
+  const cached = musicbrainzSourceAlbumGroupsCache.get(id);
+  if (cached) return cached;
+  const known = await getCachedAlbumByMbid(id);
+  if (known?.type === "Album") return [];
+  const groups = await runSharedInflight(musicbrainzSourceAlbumGroupsInflight, id, (signal) =>
+    lookupSourceAlbumGroups(id, signal),
+  );
+  musicbrainzSourceAlbumGroupsCache.set(id, groups);
+  return groups;
+}
+
+export async function getSingleSourceAlbum(groupMbid: string, recordingMbid: string) {
+  const groups = await getSourceAlbumGroups(groupMbid);
+  // A single-from relationship can apply to another track on the single.
+  // Require the requested recording on an official edition of the album.
+  for (const group of groups.slice(0, 3)) {
+    const album = await getAlbumByMbid(group.id, { withFallbackReleases: true }).catch(() => null);
+    if (
+      album?.releases.some(
+        (release) =>
+          release.status === "Official" &&
+          release.tracks.some((track) =>
+            [track.recordingId, ...track.oldRecordingIds].some(
+              (id) => id.toLowerCase() === recordingMbid.toLowerCase(),
+            ),
+          ),
+      )
+    )
+      return group;
+  }
+  return null;
+}
 
 const musicbrainzRecordingReleaseBrowseSchema = v.looseObject({
   "release-count": v.optional(v.number()),
