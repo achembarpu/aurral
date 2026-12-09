@@ -176,12 +176,15 @@ test.each([
   },
 );
 
-test("keeps a file SABnzbd left directly in a completed folder", async () => {
+test("removes a single file SABnzbd reports directly in the completed category", async () => {
   const reported = path.join(root, "aurral", "track.flac");
+  const sibling = path.join(root, "aurral", "another-track.flac");
   await fs.writeFile(reported, "audio");
+  await fs.writeFile(sibling, "another download");
 
-  await assert.rejects(remove({ storage: reported }), /not a directory/);
-  assert.equal(await exists(reported), true);
+  await remove({ storage: reported });
+  assert.equal(await exists(reported), false);
+  assert.equal(await fs.readFile(sibling, "utf8"), "another download");
 });
 
 test("uses SABnzbd path mappings and refuses an unmapped Windows path", async () => {

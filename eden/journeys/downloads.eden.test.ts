@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
 import * as v from "valibot";
 import { afterAll, test } from "vite-plus/test";
 import type { ServiceName } from "../services/index.ts";
 import { local } from "../services/service.ts";
-import { LOGIN } from "../state.ts";
+import { LOGIN, paths } from "../state.ts";
 import {
   api,
   aurralRows,
@@ -89,6 +91,12 @@ async function downloadsThrough(
   const carriers = jobs.filter((job) => job.download_source);
   assert.ok(carriers.length > 0);
   for (const job of carriers) assert.equal(job.download_source, recordedAs);
+  if (source === "sabnzbd") {
+    await until("SABnzbd's imported release to be removed", async () => {
+      const completed = await readdir(join(paths.downloads, "sabnzbd", "complete", "aurral"));
+      return completed.length === 0;
+    });
+  }
 }
 
 JOURNEYS.forEach(({ source, recordedAs }, index) => {
