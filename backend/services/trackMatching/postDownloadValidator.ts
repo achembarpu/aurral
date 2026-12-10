@@ -49,9 +49,13 @@ import {
 } from "../releaseManifest.ts";
 import { isRequestedYoutubeAlbum, readYoutubeFile } from "./youtubeEvidence.ts";
 import { scoreTextMatch } from "../providers/metadataRanking.ts";
-import { getRecordingReleases } from "../providers/metadataProvider.ts";
+import { getAlbumByMbid, getRecordingReleases } from "../providers/metadataProvider.ts";
 import { validateParsedQuality } from "../qualityProfile.ts";
-import { checkAudioIntegrity, type AudioIntegrity } from "./audioIntegrity.ts";
+import {
+  checkAudioIntegrity,
+  measureBoundarySilenceMs,
+  type AudioIntegrity,
+} from "./audioIntegrity.ts";
 import { logger } from "../logger.ts";
 
 export const POST_DOWNLOAD_DECISIONS = {
@@ -81,6 +85,8 @@ type VerificationResult = ReturnType<typeof verifyDownloadedRecording>;
 
 const MANUAL_RELEASE_FILE_TITLE_THRESHOLD = 70;
 const STRICT_DURATION_GAP_MS = 1000;
+const MAX_SILENCE_CORRECTION_GAP_MS = 5000;
+const MIN_BOUNDARY_PADDING_MS = 1000;
 // Beyond this, a file with the requested title is a different edit, a
 // hidden-track rip, or a different song, never something worth a review.
 const REVIEW_MAX_DURATION_GAP_MS = 30000;
@@ -383,12 +389,28 @@ function resolvePostDownloadReason(params: {
 function readYoutubeValidationOverlay(
   source: string | undefined,
   actual: ReturnType<typeof buildActualFileCandidate>,
+  { common }: IAudioMetadata,
   requestedArtists: string[],
   trackName: string | null,
 ) {
   // A YouTube Music song is tagged with its own track, artists, and album, so
   // its tags are read as any other file's.
   if (source !== "ytdlp" || actual.raw.song === true) return null;
+  const { title, artist } = common;
+  // The plain-video downloader splits "Title - Artist" into reversed fields.
+  // With no upload metadata to corroborate that split, both original tags
+  // must exactly name the requested title (including the version) and artist.
+  if (
+    !actual.raw.title &&
+    !actual.provider.uploader &&
+    title &&
+    artist &&
+    trackName &&
+    titleMatchText(artist) === titleMatchText(trackName) &&
+    bestArtistSimilarity(requestedArtists, [title]) === 1
+  ) {
+    return { title: artist, versionTitle: artist, artists: [title], officialAudio: false };
+  }
   return readYoutubeFile(
     {
       tagTitle: actual.title,
@@ -644,6 +666,7 @@ function evaluateDownloadedRecordingIdentity(params: {
   const youtube = readYoutubeValidationOverlay(
     source,
     actual,
+    parsed,
     requestedArtists,
     trackRequest.trackName,
   );
@@ -723,6 +746,37 @@ function conflictsWithPressingGroup(
 
 type IdentityParams = Parameters<typeof evaluateDownloadedRecordingIdentity>[0];
 
+async function verifyWithBoundarySilence(
+  params: IdentityParams,
+  initial: ReturnType<typeof evaluateDownloadedRecordingIdentity>,
+) {
+  const { actual, trackRequest } = params;
+  const actualMs = actual.durationMs;
+  const targetMs = trackRequest.durationMs;
+  if (params.source !== "ytdlp" || !actualMs || !targetMs || initial.contradictions.length)
+    return initial;
+  if (
+    !hasOnlyPressingDurationMismatch(initial) ||
+    actualMs <= targetMs ||
+    actualMs - targetMs > MAX_SILENCE_CORRECTION_GAP_MS
+  )
+    return initial;
+  const paddingMs = await measureBoundarySilenceMs(actual.path, actualMs);
+  if (
+    paddingMs < MIN_BOUNDARY_PADDING_MS ||
+    Math.abs(actualMs - paddingMs - targetMs) > MATCH_POLICY.selectedDurationGapMs
+  )
+    return initial;
+
+  const result = evaluateDownloadedRecordingIdentity({
+    ...params,
+    actual: { ...actual, durationMs: actualMs - paddingMs },
+  });
+  if (result.decision !== POST_DOWNLOAD_DECISIONS.VERIFIED) return initial;
+  result.verification.evidence.push("boundary-silence");
+  return result;
+}
+
 function youtubeAlternateAlbum({ actual, parsed, source, trackRequest }: IdentityParams) {
   if (source !== "ytdlp" || !actual.album || !trackRequest.albumName) return null;
   // A held file can outlive its search result. In that case require the original
@@ -771,12 +825,97 @@ async function youtubeAlbumDurations(params: IdentityParams, durationGapMs: numb
     .filter((duration): duration is number => duration != null && duration > 0);
 }
 
-async function evaluateWithCatalogueDurations(params: IdentityParams) {
+async function corroboratedRecordingDurations(recordingMbid: string, actualMs: number) {
+  const lookup = await getRecordingReleases(recordingMbid).catch(() => null);
+  const lengthsByGroup = new Map<string, number>();
+  for (const placement of lookup?.placements ?? []) {
+    if (placement.status !== "Official") continue;
+    for (const track of placement.tracks) {
+      const length = track.durationMs;
+      if (length && Math.abs(length - actualMs) <= MATCH_POLICY.selectedDurationGapMs) {
+        lengthsByGroup.set(placement.releaseGroupMbid, length);
+      }
+    }
+  }
+  return lengthsByGroup.size >= 2 ? [...lengthsByGroup.values()] : [];
+}
+
+async function requestedReleaseTrack(
+  request: ReturnType<typeof normalizeValidationRequest>,
+  recordingMbid: string,
+) {
+  if (!request.albumMbid || !request.releaseMbid) return null;
+  const album = await getAlbumByMbid(request.albumMbid, { withFallbackReleases: true }).catch(
+    () => null,
+  );
+  const release = album?.releases.find(
+    (release) => release.status === "Official" && release.id === request.releaseMbid,
+  );
+  const matches = release?.tracks.filter(
+    (track) =>
+      track.recordingId === recordingMbid &&
+      (!request.trackNumber || track.trackPosition === request.trackNumber) &&
+      (!request.discNumber || (track.mediumNumber || 1) === request.discNumber),
+  );
+  return matches?.length === 1 ? matches[0] : null;
+}
+
+function needsMissingReference(
+  { parsed, source, actual, trackRequest }: IdentityParams,
+  initial: ReturnType<typeof evaluateDownloadedRecordingIdentity>,
+) {
+  return (
+    source === "ytdlp" &&
+    initial.decision !== POST_DOWNLOAD_DECISIONS.VERIFIED &&
+    !trackRequest.durationMs &&
+    !trackRequest.pressingDurationsMs.length &&
+    initial.verification.titleSimilarity === 1 &&
+    initial.contradictions.every((reason) => reason === "artist") &&
+    !conflictsWithPressingGroup(parsed, trackRequest, initial.verification) &&
+    (!actual.album || isRequestedYoutubeAlbum(trackRequest, actual.album))
+  );
+}
+
+async function verifyWithMissingReference(
+  params: IdentityParams,
+  initial: ReturnType<typeof evaluateDownloadedRecordingIdentity>,
+) {
+  const { actual, parsed, trackRequest } = params;
+  const recordingMbid = readRecordingMbid(trackRequest.recordingMbid);
+  const actualMs = actual.durationMs;
+  if (!recordingMbid || !actualMs || !needsMissingReference(params, initial)) return initial;
+
+  const track = await requestedReleaseTrack(trackRequest, recordingMbid);
+  if (!track?.credits?.length) return initial;
+  const catalogueArtists = track.credits.map((credit) => credit.name);
+  const { artist, artists = [] } = parsed.common;
+  const actualArtists = [artist, ...artists];
+  if (bestArtistSimilarity(catalogueArtists, actualArtists) !== 1) return initial;
+
+  const lengths = track.durationMs
+    ? [track.durationMs]
+    : await corroboratedRecordingDurations(recordingMbid, actualMs);
+  if (!lengths.some((ms) => Math.abs(ms - actualMs) <= MATCH_POLICY.selectedDurationGapMs))
+    return initial;
+  const result = evaluateDownloadedRecordingIdentity({
+    ...params,
+    trackRequest: {
+      ...trackRequest,
+      artistAliases: [...new Set([...trackRequest.artistAliases, ...catalogueArtists])],
+      pressingDurationsMs: lengths,
+    },
+  });
+  return result.decision === POST_DOWNLOAD_DECISIONS.VERIFIED ? result : initial;
+}
+
+async function evaluateWithExtraEvidence(params: IdentityParams, integrity: AudioIntegrity) {
   const initial = evaluateDownloadedRecordingIdentity(params);
   const { parsed, trackRequest, actual, options } = params;
   const actualDurationMs = actual.durationMs;
-  if (!trackRequest.recordingMbid || !actualDurationMs || !hasOnlyPressingDurationMismatch(initial))
-    return initial;
+  if (!hasOnlyPressingDurationMismatch(initial)) return verifyWithMissingReference(params, initial);
+  const fallback = () =>
+    integrity.status === "clean" ? verifyWithBoundarySilence(params, initial) : initial;
+  if (!trackRequest.recordingMbid || !actualDurationMs) return fallback();
 
   const nearFile = (duration: number) =>
     Math.abs(duration - actualDurationMs) <= MATCH_POLICY.selectedDurationGapMs;
@@ -796,7 +935,7 @@ async function evaluateWithCatalogueDurations(params: IdentityParams) {
     );
     pressingDurationsMs = alternates.filter(nearFile);
   }
-  if (!pressingDurationsMs.length) return initial;
+  if (!pressingDurationsMs.length) return fallback();
   return evaluateDownloadedRecordingIdentity({
     ...params,
     trackRequest: { ...trackRequest, pressingDurationsMs },
@@ -945,17 +1084,19 @@ export async function validateDownloadedTrackFile({
     };
   }
 
-  // The caller resolves a folder's ISRCs once and passes each file's recording
-  // here. A file without a resolved ISRC validates exactly as before.
-  const { decision, reason, contradictions, verification } = await evaluateWithCatalogueDurations({
-    parsed,
-    actual,
-    trackRequest,
-    source,
-    options,
-    strict,
-    isrcRecordingMbid: options.isrcRecordingMbid ?? null,
-  });
+  // The caller resolves a folder's ISRCs once and passes each file's recording here.
+  const { decision, reason, contradictions, verification } = await evaluateWithExtraEvidence(
+    {
+      parsed,
+      actual,
+      trackRequest,
+      source,
+      options,
+      strict,
+      isrcRecordingMbid: options.isrcRecordingMbid ?? null,
+    },
+    integrity,
+  );
   logger.debug("matcher", "post-download validation", {
     source,
     stage: "post-download",

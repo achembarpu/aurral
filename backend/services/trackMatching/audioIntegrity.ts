@@ -17,13 +17,15 @@
 // vanished - reports no stream time at all. Only the first is a verdict on the
 // audio; the second is not evidence and leaves the file as it was.
 
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { stat } from "node:fs/promises";
+import { promisify } from "node:util";
 import { logger } from "../logger.ts";
 
 const DECODE_TIMEOUT_MS = 120_000;
 const CACHE_LIMIT = 512;
 const MAX_REASON_LENGTH = 200;
+const execFileAsync = promisify(execFile);
 
 export type AudioIntegrity =
   | { status: "clean" }
@@ -171,4 +173,42 @@ export async function checkAudioIntegrity(filePath: string): Promise<AudioIntegr
   }
   remember(key, result);
   return result;
+}
+
+// Only count contiguous near-silence that touches the start or end. Quiet
+// passages in the middle of a recording still belong to its running time.
+export async function measureBoundarySilenceMs(filePath: string, durationMs: number) {
+  const run = await execFileAsync(
+    "ffmpeg",
+    [
+      "-nostdin",
+      "-hide_banner",
+      "-nostats",
+      "-loglevel",
+      "info",
+      "-i",
+      filePath,
+      "-map",
+      "0:a:0",
+      "-af",
+      "silencedetect=n=-60dB:d=0.25",
+      "-f",
+      "null",
+      "-",
+    ],
+    { timeout: 12_000, maxBuffer: 256 * 1024, windowsHide: true },
+  ).catch(() => null);
+  if (!run) return 0;
+  const edgeToleranceMs = 50;
+  let paddingMs = 0;
+  for (const [, end, length] of run.stderr.matchAll(
+    /silence_end: ([\d.]+)\s+\| silence_duration: ([\d.]+)/gu,
+  )) {
+    const endMs = Number(end) * 1000;
+    const lengthMs = Number(length) * 1000;
+    if (endMs - lengthMs <= edgeToleranceMs || Math.abs(endMs - durationMs) <= edgeToleranceMs) {
+      paddingMs += lengthMs;
+    }
+  }
+  return Math.round(paddingMs);
 }
