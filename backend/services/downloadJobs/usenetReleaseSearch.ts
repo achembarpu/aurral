@@ -296,6 +296,10 @@ function readReleaseRequest(context: UsenetSearchContext, normalize = (value: st
   const albumName = normalize(readComparableAlbumName(context));
   const coreAlbum = coreAlbumTitle(albumName);
   const trackName = normalize(String(context.trackName || "").trim());
+  // Dutch scene posts can spell an artist's ampersand as "en".
+  const albumArtistAliases = artists
+    .filter((name) => /\s+&\s+/u.test(name))
+    .map((name) => name.replace(/\s+&\s+/gu, " en "));
   const versionRequest = { albumName, artists, secondaryTypes: context.secondaryTypes };
   return {
     albumVersions: prepareVariantRequest({
@@ -305,6 +309,7 @@ function readReleaseRequest(context: UsenetSearchContext, normalize = (value: st
     trackVersions: prepareVariantRequest({ ...versionRequest, trackName }),
     compilation,
     artists,
+    albumArtistAliases,
     albumName,
     albums: [albumName, coreAlbum, withoutEpSuffix(coreAlbum)].filter(Boolean),
     trackName,
@@ -317,12 +322,13 @@ function matchReleaseTitle(title: string, request: ReturnType<typeof readRelease
 
   // Identity gate: the artist (any artist for a compilation) and the album
   // or track title appear in the release title.
+  const albumArtists = [...request.artists, ...request.albumArtistAliases];
   const hasAlbum = request.albums.some((album) =>
-    containsAlbumApartFromArtist(words, album, request.compilation ? [] : request.artists),
+    containsAlbumApartFromArtist(words, album, request.compilation ? [] : albumArtists),
   );
   const hasArtist =
     (request.compilation && hasAlbum) ||
-    request.artists.some((name) => containsPhrase(words, name));
+    (hasAlbum ? albumArtists : request.artists).some((name) => containsPhrase(words, name));
   const hasTrack = request.tracks.some((track) => containsPhrase(words, track));
   // A release must be the requested version: a remix or radio edit of the
   // track is not downloaded for the original, nor an acoustic album for the

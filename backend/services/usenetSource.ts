@@ -249,17 +249,19 @@ function nzbSource(id: NzbSourceId) {
     const seen = new Set<string>();
     let lastError = "";
     // Tidarr lists an album once per quality, and every listing downloads as the same item.
-    const ordered = (request = context) => {
-      const identities = new Set<string>();
+    const identityOf = (release: UsenetRelease) =>
+      releaseIdentity(release.guid) || releaseKey(release);
+    const ordered = (request = context, excluded?: ReadonlySet<string>) => {
+      const identities = new Set(excluded);
       return orderAdvertisedQualityCandidates(
         rankUsenetReleases(found, request).filter(
           (entry) => entry.releaseAdmissible && (!albumGrab || entry.resolvedAlbumName),
         ),
         quality,
       ).filter((entry) => {
-        const identity = releaseIdentity(entry.raw.release.guid);
+        const identity = identityOf(entry.raw.release);
         if (identities.has(identity)) return false;
-        if (identity) identities.add(identity);
+        identities.add(identity);
         return true;
       });
     };
@@ -305,19 +307,22 @@ function nzbSource(id: NzbSourceId) {
       }
       return ranked;
     }
-    async function searchOtherAlbums(request: ResolvedTrack) {
+    async function searchOtherAlbums(request: ResolvedTrack, excluded: ReadonlySet<string>) {
       const { trackMbid } = request;
       const artist = newznabQueryText(trackSearchArtist(request));
       if (!artist || !trackMbid || !UUID_REGEX.test(trackMbid)) return [];
       for await (const title of otherOfficialAlbumTitles(request, trackMbid)) {
         await collect(`${artist} ${newznabQueryText(title)}`);
-        const matches = ordered({
-          ...context,
-          albumName: title,
-          releaseYear: null,
-          albumTrackCount: null,
-          releaseTracks: undefined,
-        }).filter((entry) => entry.resolvedAlbumName);
+        const matches = ordered(
+          {
+            ...context,
+            albumName: title,
+            releaseYear: null,
+            albumTrackCount: null,
+            releaseTracks: undefined,
+          },
+          excluded,
+        ).filter((entry) => entry.resolvedAlbumName);
         if (matches.length || lastError) return matches;
       }
       return [];
@@ -327,13 +332,16 @@ function nzbSource(id: NzbSourceId) {
         buildUsenetSearchQueries(context, { musicSearch: indexers.length > 0, albumGrab }),
       );
       if (tidarr) return selectRankedUsenetCandidates(ranked, MAX_CANDIDATES);
-      if (track && !ranked.length && !lastError) {
-        return selectUsenetAlbumCandidates(await searchOtherAlbums(track), MAX_CANDIDATES, 0);
-      }
-      return selectUsenetAlbumCandidates(
+      const primary = selectUsenetAlbumCandidates(
         ranked,
         MAX_CANDIDATES,
         completeAlbumDuration(album, track),
+      );
+      if (!track || primary.length >= MIN_CANDIDATES || lastError) return primary;
+      const excluded = new Set(primary.map(({ raw }) => identityOf(raw.release)));
+      const alternate = await searchOtherAlbums(track, excluded);
+      return primary.concat(
+        selectUsenetAlbumCandidates(alternate, MAX_CANDIDATES - primary.length, 0),
       );
     }
     const candidates = await selectCandidates();

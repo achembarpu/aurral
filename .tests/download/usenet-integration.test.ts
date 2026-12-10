@@ -1459,12 +1459,14 @@ test("Usenet searches an EP's linked source album only when it contains the exac
   assert.equal(track.trackMbid, recordingId);
 });
 
-test("Usenet searches an official album under a duplicate ISRC recording ID", async () => {
-  const original = "10ffffff-1111-4111-8111-001111111111";
-  const duplicate = "10ffffff-1111-4111-8111-002222222222";
-  const clean = "10ffffff-1111-4111-8111-003333333333";
-  const code = "GBZZZ2400123";
+test.each([0, 1, 2])("Usenet searches alternate albums with %i primary hits", async (count) => {
+  const suffix = String(count + 1);
+  const original = `10ffffff-1111-4111-8111-00111111111${suffix}`;
+  const duplicate = `10ffffff-1111-4111-8111-00222222222${suffix}`;
+  const clean = `10ffffff-1111-4111-8111-00333333333${suffix}`;
+  const code = `GBZZZ240012${suffix}`;
   const title = "Strict Catalogue Track";
+  const artist = `Catalogue Band ${suffix}`;
   const transport = vi.spyOn(http, "get").mockImplementation(async (url, options) => {
     const { pathname } = new URL(url);
     let data: unknown;
@@ -1504,24 +1506,32 @@ test("Usenet searches an official album under a duplicate ISRC recording ID", as
     return { status: 200, statusText: "OK", data, headers: {} };
   });
   vi.spyOn(prowlarrClient, "getEnabledUsenetIndexers").mockResolvedValue([]);
-  vi.spyOn(prowlarrClient, "search").mockImplementation(async (query) =>
-    query === "Catalogue Band Later Catalogue Album"
-      ? [
-          releaseFixture({
-            title: "Catalogue Band - Later Catalogue Album FLAC",
-            guid: "same-isrc-album",
-            downloadUrl: "https://nzb.invalid/same-isrc-album",
-          }),
-        ]
-      : [],
-  );
+  vi.spyOn(prowlarrClient, "search").mockImplementation(async (query) => {
+    if (query === `${artist} Original Catalogue Album`) {
+      return Array.from({ length: count }, (_, index) =>
+        releaseFixture({
+          title: `${artist} - Original Catalogue Album FLAC`,
+          guid: `original-album-${index}`,
+          downloadUrl: `https://nzb.invalid/original-album-${index}`,
+        }),
+      );
+    }
+    if (query !== `${artist} Later Catalogue Album`) return [];
+    const alternate = releaseFixture({
+      title: `${artist} - Later Catalogue Album FLAC`,
+      guid: "same-isrc-album",
+      downloadUrl: "https://nzb.invalid/same-isrc-album",
+    });
+    if (count === 0) return [alternate];
+    return [{ ...alternate, guid: "original-album-0" }, alternate];
+  });
   const job = trackedJob(
     downloadTracker,
     createTrackedJob(
       downloadTracker,
       {
         albumName: "Original Catalogue Album",
-        artistName: "Catalogue Band",
+        artistName: artist,
         trackName: title,
         trackMbid: original,
         albumTrackCount: 6,
@@ -1535,11 +1545,13 @@ test("Usenet searches an official album under a duplicate ISRC recording ID", as
     denied: new Set(),
     upgrade: null,
   });
+  const expected = Array.from({ length: count }, (_, index) => `original-album-${index}`);
+  if (count < 2) expected.push("same-isrc-album");
   assert.deepEqual(
     candidates.map((entry) => entry.id),
-    ["same-isrc-album"],
+    expected,
   );
-  assert.equal(transport.mock.calls.length, 4);
+  assert.equal(transport.mock.calls.length, count < 2 ? 4 : 0);
   assert.equal(track.trackMbid, original);
 });
 
@@ -1617,6 +1629,22 @@ function admitted(titles: string[], context: Parameters<typeof rankUsenetRelease
     .filter((entry) => entry.releaseAdmissible)
     .map((entry) => [entry.raw.release.title, entry.resolvedAlbumName ? "album" : "track"]);
 }
+
+test("Usenet album posts can spell an artist's ampersand as Dutch en", () => {
+  const album = "Suzan_En_Freek-Dromen_In_Kleur-NL-24BIT-WEB-FLAC-2021-AOVF_Classics";
+  assert.deepEqual(
+    admitted(
+      [
+        album,
+        "Suzan_En_Snelle-Dromen_In_Kleur-NL-FLAC-2021",
+        "Suzan_En_Freek-Dromen_In_Kleur-Live-NL-FLAC-2021",
+        "Suzan_En_Freek-De_Overkant-NL-FLAC-2020",
+      ],
+      { artistName: "Suzan & Freek", albumName: "Dromen In Kleur", trackName: "De Overkant" },
+    ),
+    [[album, "album"]],
+  );
+});
 
 test("Usenet release titles match by their words, not by overall similarity", () => {
   const normalIsnt = admitted(
