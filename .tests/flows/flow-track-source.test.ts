@@ -670,3 +670,51 @@ test("new releases accept an artist top track only when the album matches", asyn
   assert.equal(track?.trackName, "Joe Gets Kicked");
   assert.equal(track?.albumName, "Teen of Denial (Joe's Story)");
 });
+
+test("focus Flow uses the music ranker without promoting recent artists or accepting duplicate IDs", async () => {
+  const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const directory = await mkdtemp(join(tmpdir(), "aurral-gemma-flow-"));
+  try {
+    const keyFile = join(directory, "key");
+    await writeFile(keyFile, "r".repeat(32));
+    vi.stubEnv("AURRAL_INFERENCE_URL", "http://127.0.0.1:46221");
+    vi.stubEnv("AURRAL_INFERENCE_API_KEY_FILE", keyFile);
+    const source = new FlowTrackSource();
+    const tracks = ["one", "two", "three", "four", "five", "recent"].map((artist) =>
+      candidate(source, artist),
+    );
+    vi.spyOn(source, "_buildFocusArtistPool").mockResolvedValue([]);
+    vi.spyOn(source, "_harvestArtists").mockResolvedValue(tracks);
+    const requests: { route: string; body: Record<string, unknown> }[] = [];
+    let ranking = ["E", "D", "C", "B", "A"];
+    vi.mocked(fetch).mockImplementation(async (input, options) => {
+      const route = new URL(String(input)).pathname;
+      requests.push({ route, body: JSON.parse(String(options?.body)) });
+      return json(
+        route === "/v1/chat/prefixes"
+          ? { registered: 1 }
+          : { choices: [{ message: { content: JSON.stringify(ranking) } }] },
+      );
+    });
+    const context = {
+      filters: source._buildFilters({ tags: ["ambient"] }, new Set()),
+      lastRunArtistKeys: new Set(["name:recent"]),
+    };
+    const plan = await source.getFocusTracks(8, { tags: ["ambient"] }, context);
+    assert.deepEqual(
+      plan.map((track) => track.artistName),
+      ["five", "four", "three", "two", "one", "recent"],
+    );
+    const request = requests.find(({ route }) => route === "/v1/chat/completions")?.body;
+    assert.equal(request?.model, "gemma-4-e2b-it");
+    assert.match(JSON.stringify(request?.messages), /Match the genres ambient/);
+    assert.doesNotMatch(JSON.stringify(request?.messages), /recent Song/);
+    ranking = ["A", "A", "C", "D", "E"];
+    assert.deepEqual(await source.getFocusTracks(8, { tags: ["ambient"] }, context), tracks);
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(directory, { force: true, recursive: true });
+  }
+});

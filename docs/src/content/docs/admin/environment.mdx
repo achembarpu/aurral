@@ -112,3 +112,14 @@ environment:
 ```
 
 For mounts and path mappings, see [Filesystem and mounts](/getting-started/storage/).
+
+## Focus Flow ranking
+
+Set `AURRAL_INFERENCE_URL` to an inference helper that exposes `/v1/chat/completions`
+and `/v1/chat/prefixes`. Set `AURRAL_INFERENCE_API_KEY_FILE` to a mounted file
+containing the helper credential for Aurral.
+
+Focus Flows send track titles, artists, album metadata and the Flow's genre
+and artist preferences to the configured helper. The helper reranks a shortlist
+after Aurral applies its existing filters. Aurral uses its ordinary order when
+the helper is unavailable or returns an invalid ranking.
