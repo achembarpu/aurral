@@ -163,10 +163,13 @@ async function officialRecordingPlacements(recordingMbid: string) {
   const lookup = await getRecordingReleases(recordingMbid).catch(() => null);
   return (lookup?.placements ?? [])
     .filter((placement) => placement.status === "Official" && placement.tracks.length > 0)
-    .sort((left, right) =>
-      (left.firstReleaseDate || left.releaseDate || "9999").localeCompare(
-        right.firstReleaseDate || right.releaseDate || "9999",
-      ),
+    .sort(
+      (left, right) =>
+        Number(left.secondaryTypes.includes("Compilation")) -
+          Number(right.secondaryTypes.includes("Compilation")) ||
+        (left.firstReleaseDate || left.releaseDate || "9999").localeCompare(
+          right.firstReleaseDate || right.releaseDate || "9999",
+        ),
     );
 }
 

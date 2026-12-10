@@ -1499,7 +1499,8 @@ test.each([0, 1, 2])("Usenet searches alternate albums with %i primary hits", as
                 "release-group": {
                   id: `album-${index}`,
                   title: album,
-                  "first-release-date": index === 3 ? "2004" : "2014",
+                  "first-release-date": index < 2 ? "1994" : index === 2 ? "2014" : "2004",
+                  "secondary-types": index < 2 ? ["Compilation"] : [],
                 },
                 media: [
                   {
@@ -1513,7 +1514,7 @@ test.each([0, 1, 2])("Usenet searches alternate albums with %i primary hits", as
     return { status: 200, statusText: "OK", data, headers: {} };
   });
   vi.spyOn(prowlarrClient, "getEnabledUsenetIndexers").mockResolvedValue([]);
-  vi.spyOn(prowlarrClient, "search").mockImplementation(async (query) => {
+  const search = vi.spyOn(prowlarrClient, "search").mockImplementation(async (query) => {
     if (query === `${artist} Original Catalogue Album`) {
       return Array.from({ length: count }, (_, index) =>
         releaseFixture({
@@ -1559,6 +1560,10 @@ test.each([0, 1, 2])("Usenet searches alternate albums with %i primary hits", as
     expected,
   );
   assert.equal(transport.mock.calls.length, count < 2 ? 4 : 0);
+  assert.equal(
+    search.mock.calls.some(([query]) => query.includes("Compilation")),
+    false,
+  );
   assert.equal(track.trackMbid, original);
 });
 
