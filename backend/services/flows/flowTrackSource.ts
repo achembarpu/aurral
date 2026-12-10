@@ -29,6 +29,7 @@ import {
   iterateLibraryArtistProjection,
 } from "../libraryQueryService.ts";
 import { getRecentListeningArtists } from "./flowTemplates.ts";
+import { rankFocusTracks } from "./gemmaRanking.ts";
 import BoundedMap from "../boundedMap.ts";
 import type { NormalizedTrack } from "../providers/metadataMappers.ts";
 import type { getRecentMissingReleases } from "../discovery/recentReleases.ts";
@@ -1320,7 +1321,7 @@ export class FlowTrackSource {
       ...shuffle(added),
       ...pool.filter((artist) => !matchesArtistKeys(artist, libraryArtistKeys)),
     ];
-    return this._harvestArtists(lastRunLast(candidates, lastRunArtistKeys), limit, {
+    const tracks=await this._harvestArtists(lastRunLast(candidates, lastRunArtistKeys), limit, {
       filters,
       excludeArtistKeys,
       blockedTags,
@@ -1333,6 +1334,17 @@ export class FlowTrackSource {
           artistMbidOf(artist),
         ),
     });
+    const firstRepeat = tracks.findIndex((track) => matchesArtistKeys(track, lastRunArtistKeys));
+    const boundary = firstRepeat === -1 ? tracks.length : firstRepeat;
+    const direction = [
+      filters.tags.size > 0 ? "Match the genres " + [...filters.tags.values()].join(", ") : "",
+      seeds.length > 0 ? "Match the sound of " + seeds.slice(0, 5).join(", ") : "",
+    ]
+      .filter(Boolean)
+      .join(". ")
+      .slice(0, 500);
+    const ranked = await rankFocusTracks(tracks.slice(0, boundary), direction);
+    return [...ranked, ...tracks.slice(boundary)];
   }
 
   _firstDefined(...values: unknown[]) {
