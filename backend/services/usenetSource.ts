@@ -50,6 +50,8 @@ const MAX_CANDIDATES = 5;
 const MAX_ALTERNATE_ALBUM_QUERIES = 3;
 const CATALOGUE_SEARCH_DURATION_GAP_MS = 5000;
 const VINYL_LISTING = /(?:^|[\s._-])(?:lp|vinyl)(?=$|[\s._-])/iu;
+const SCENE_WEB_FLAC =
+  /(?:^|[\s._-])(16|24|32)[-/](44\.1|48|88\.2|96|176\.4|192|352\.8|384)[\s._-]+web[\s._-]+flac(?=$|[\s._-])/iu;
 const MANUAL_RESULTS = 100;
 const SKIPPED_FOLDERS = new Set(["__macosx", ".sync", ".ds_store"]);
 
@@ -291,6 +293,10 @@ function nzbSource(id: NzbSourceId) {
       currentTier: upgrade?.currentTier ?? null,
       upgrade: upgrade !== null,
       readName: (entry: { raw: { release: UsenetRelease } }) => entry.raw.release.title,
+      readAdvertised: (entry: { raw: { release: UsenetRelease } }) => {
+        const parts = SCENE_WEB_FLAC.exec(entry.raw.release.title || "");
+        return parts ? { bitDepth: Number(parts[1]), sampleRate: Number(parts[2]) * 1000 } : null;
+      },
     };
     // A release is the exact tracklist, so an album with another track count cannot fill it.
     const trackCount = albumGrab ? album.tracks.length : 0;
