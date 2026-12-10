@@ -973,6 +973,74 @@ test("a YouTube Music song can use the recording's known length on its tagged al
   }
 });
 
+test("albumless YouTube audio can use corroborated official durations for the same recording", async () => {
+  const recordingMbid = "dffc0f9f-ba8a-477b-b684-c766eb3c0759";
+  const trackName = "Great Expectation";
+  const placement = (group: string, title: string) => ({
+    releaseMbid: `release-${group}`,
+    releaseGroupMbid: group,
+    releaseTitle: title,
+    releaseGroupTitle: title,
+    status: "Official",
+    releaseDate: null,
+    firstReleaseDate: null,
+    tracks: [{ id: "track", trackNumber: 1, discNumber: 1, durationMs: 173000 }],
+  });
+  const recordings = vi.mocked(getRecordingReleases);
+  const validate = (tagTitle = trackName, tagArtist = "SIENNA SPIRO", videoTitle?: string) =>
+    validateDownloadedTrackFile({
+      request: {
+        artistName: "Various Artists",
+        artistAliases: ["Sienna Spiro"],
+        trackName,
+        albumName: "Now That's What I Call Music! 125",
+        recordingMbid,
+        durationMs: 176266,
+      },
+      filePath: "/staging/song.m4a",
+      source: "ytdlp",
+      candidate: videoTitle ? { raw: { title: videoTitle } } : null,
+      options: {
+        strict: true,
+        parseFile: stubParseFile(
+          stubParsed({ title: tagTitle, artist: tagArtist }, 174.126, {
+            lossless: false,
+            bitrate: 128000,
+            container: "MPEG-4",
+            codec: "AAC",
+          }),
+        ),
+      },
+    });
+
+  try {
+    recordings.mockResolvedValue({
+      complete: true,
+      placements: [placement("single", trackName), placement("album", "Visitor")],
+    });
+    const result = await validate();
+    assert.equal(result.decision, POST_DOWNLOAD_DECISIONS.VERIFIED, result.reason ?? "");
+    assert.equal(result.native?.durationGapMs, 1126);
+    assert.equal((await validate(trackName, "Another Artist")).valid, false);
+    assert.equal((await validate(`${trackName} (Live)`)).valid, false);
+    assert.equal(
+      (await validate(trackName, "Sienna Spiro", `${trackName} (Official HD Video)`)).valid,
+      false,
+    );
+
+    recordings.mockResolvedValue({
+      complete: true,
+      placements: [
+        placement("single", trackName),
+        placement("live", `${trackName} (Live from the VMAs)`),
+      ],
+    });
+    assert.equal((await validate()).valid, false);
+  } finally {
+    recordings.mockReset();
+  }
+});
+
 test("missing runtimes can use two official placements of the requested recording", async () => {
   const albumMbid = "f343df8e-a06d-4341-aa88-89a7f01e5bf8";
   const releaseMbid = "7a663ade-ba88-4e04-8a68-ec31583f9570";
