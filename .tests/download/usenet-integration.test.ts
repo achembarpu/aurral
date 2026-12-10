@@ -1488,19 +1488,26 @@ test.each([0, 1, 2])("Usenet searches alternate albums with %i primary hits", as
           ? { releases: [] }
           : {
               releases: [
-                {
-                  id: "official-release",
-                  title: "Later Catalogue Album",
-                  status: "Official",
-                  "release-group": { id: "later-album", title: "Later Catalogue Album" },
-                  media: [
-                    {
-                      position: 1,
-                      tracks: [{ id: "release-track", recording: { id: duplicate } }],
-                    },
-                  ],
+                "Compilation One",
+                "Compilation Two",
+                "Compilation Three",
+                "Later Catalogue Album",
+              ].map((album, index) => ({
+                id: `official-release-${index}`,
+                title: album,
+                status: "Official",
+                "release-group": {
+                  id: `album-${index}`,
+                  title: album,
+                  "first-release-date": index === 3 ? "2004" : "2014",
                 },
-              ],
+                media: [
+                  {
+                    position: 1,
+                    tracks: [{ id: "release-track", recording: { id: duplicate } }],
+                  },
+                ],
+              })),
             };
     }
     return { status: 200, statusText: "OK", data, headers: {} };

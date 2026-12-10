@@ -159,13 +159,22 @@ function sourceAlbumForSingle(track: ResolvedTrack, recordingMbid: string) {
   return getSingleSourceAlbum(albumMbid, recordingMbid).catch(() => null);
 }
 
+async function officialRecordingPlacements(recordingMbid: string) {
+  const lookup = await getRecordingReleases(recordingMbid).catch(() => null);
+  return (lookup?.placements ?? [])
+    .filter((placement) => placement.status === "Official" && placement.tracks.length > 0)
+    .sort((left, right) =>
+      (left.firstReleaseDate || left.releaseDate || "9999").localeCompare(
+        right.firstReleaseDate || right.releaseDate || "9999",
+      ),
+    );
+}
+
 async function* recordingReleasePlacements(recordingMbid: string) {
-  const exact = await getRecordingReleases(recordingMbid).catch(() => null);
-  yield* exact?.placements ?? [];
+  yield* await officialRecordingPlacements(recordingMbid);
   const aliases = await getIsrcRecordingAliases(recordingMbid).catch(() => []);
   for (const alias of aliases) {
-    const lookup = await getRecordingReleases(alias).catch(() => null);
-    yield* lookup?.placements ?? [];
+    yield* await officialRecordingPlacements(alias);
   }
 }
 
@@ -179,7 +188,6 @@ async function* otherOfficialAlbumTitles(track: ResolvedTrack, recordingMbid: st
     yield source.title;
   }
   for await (const placement of recordingReleasePlacements(recordingMbid)) {
-    if (placement.status !== "Official" || !placement.tracks.length) continue;
     if (groups.has(placement.releaseGroupMbid)) continue;
     const title = placement.releaseGroupTitle || placement.releaseTitle;
     if (!title) continue;
