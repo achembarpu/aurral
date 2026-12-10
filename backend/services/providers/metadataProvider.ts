@@ -270,7 +270,12 @@ export type RecordingReleasePlacement = {
   releaseDate: string | null;
   firstReleaseDate: string | null;
   secondaryTypes: string[];
-  tracks: { id: string; trackNumber: number | null; discNumber: number }[];
+  tracks: {
+    id: string;
+    trackNumber: number | null;
+    discNumber: number;
+    durationMs: number | null;
+  }[];
 };
 export type RecordingReleaseLookup = {
   placements: RecordingReleasePlacement[];
@@ -1569,6 +1574,7 @@ function toRecordingReleasePlacement(
         id: String(track.id || "").trim(),
         trackNumber: Number(track.position) || null,
         discNumber,
+        durationMs: Number(track.length) || null,
       }));
   });
   return [

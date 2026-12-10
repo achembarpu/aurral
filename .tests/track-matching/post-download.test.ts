@@ -15,12 +15,16 @@ import {
   selectVerifiedDownloadedFile,
   POST_DOWNLOAD_DECISIONS,
 } from "../../backend/services/trackMatching/index.ts";
-import { lookupIds } from "../../backend/services/providers/metadataProvider.ts";
+import {
+  getRecordingReleases,
+  lookupIds,
+} from "../../backend/services/providers/metadataProvider.ts";
 
 vi.mock("../../backend/services/providers/metadataProvider.ts", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("../../backend/services/providers/metadataProvider.ts")
   >()),
+  getRecordingReleases: vi.fn(async () => null),
   lookupIds: vi.fn(),
 }));
 
@@ -893,6 +897,63 @@ test("a recording ID tag only counts as a MusicBrainz ID, including one merged i
     (await validate(merged, { recordingMbidAliases: [merged] })).decision,
     POST_DOWNLOAD_DECISIONS.VERIFIED,
   );
+});
+
+test("a YouTube Music song can use the recording's known length on its tagged album", async () => {
+  const recordingMbid = "f2fbbc03-7dbd-4bca-8019-500b8d954eb6";
+  const placement = {
+    releaseMbid: "release",
+    releaseGroupMbid: "group",
+    releaseTitle: "Bridge Over Troubled Water",
+    releaseGroupTitle: "Bridge Over Troubled Water",
+    status: "Official",
+    releaseDate: null,
+    firstReleaseDate: null,
+    secondaryTypes: [],
+    tracks: [{ id: "track", trackNumber: 3, discNumber: 1, durationMs: 175000 }],
+  };
+  vi.mocked(getRecordingReleases).mockResolvedValue({ placements: [placement], complete: false });
+  const validate = (album: string, duration: number, song = true, group?: string) =>
+    validateDownloadedTrackFile({
+      request: {
+        artistName: "Simon & Garfunkel",
+        trackName: "Cecilia",
+        albumName: "The Best Of Simon & Garfunkel",
+        durationMs: 176933,
+        recordingMbid,
+      },
+      candidate: { raw: { song } },
+      filePath: "/staging/abc123DEF45.m4a",
+      source: "ytdlp",
+      options: {
+        strict: true,
+        parseFile: stubParseFile(
+          stubParsed(
+            { title: "Cecilia", artist: "Simon & Garfunkel", album, mbReleaseGroupId: group },
+            duration,
+            { lossless: false, bitrate: 128000, container: "MPEG-4", codec: "AAC" },
+          ),
+        ),
+      },
+    });
+  try {
+    const matched = await validate("Bridge Over Troubled Water", 174.869);
+    assert.equal(matched.decision, POST_DOWNLOAD_DECISIONS.VERIFIED);
+    assert.equal(matched.actualDurationMs, 174869);
+    assert.equal(matched.native?.durationGapMs, 131);
+    assert.equal(vi.mocked(getRecordingReleases).mock.calls[0]?.[0], recordingMbid);
+    for (const result of [
+      await validate("A Different Album", 174.869),
+      await validate("Bridge Over Troubled Water (Live)", 174.869),
+      await validate("Bridge Over Troubled Water", 170),
+      await validate("Bridge Over Troubled Water", 174.869, false),
+      await validate("Bridge Over Troubled Water", 174.869, true, "different-group"),
+    ]) {
+      assert.equal(result.valid, false);
+    }
+  } finally {
+    vi.mocked(getRecordingReleases).mockReset();
+  }
 });
 
 test("a collaboration credit preserves the duo's name on another official album", async () => {

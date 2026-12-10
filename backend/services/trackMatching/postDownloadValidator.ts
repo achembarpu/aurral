@@ -31,6 +31,7 @@ import {
   parseFilenameArtistTitle,
 } from "./candidateNormalizer.ts";
 import {
+  bestArtistSimilarity,
   MATCH_POLICY,
   parseListingTitle,
   readIsrc,
@@ -47,6 +48,7 @@ import {
 } from "../releaseManifest.ts";
 import { isRequestedYoutubeAlbum, readYoutubeFile } from "./youtubeEvidence.ts";
 import { scoreTextMatch } from "../providers/metadataRanking.ts";
+import { getRecordingReleases } from "../providers/metadataProvider.ts";
 import { validateParsedQuality } from "../qualityProfile.ts";
 import { checkAudioIntegrity, type AudioIntegrity } from "./audioIntegrity.ts";
 import { logger } from "../logger.ts";
@@ -682,26 +684,66 @@ function conflictsWithPressingGroup(
   );
 }
 
-async function evaluateWithPressingDurations(
-  params: Parameters<typeof evaluateDownloadedRecordingIdentity>[0],
-) {
+type IdentityParams = Parameters<typeof evaluateDownloadedRecordingIdentity>[0];
+
+function youtubeAlternateAlbum({ actual, source, trackRequest }: IdentityParams) {
+  if (source !== "ytdlp" || actual.raw.song !== true || !actual.album || !trackRequest.albumName)
+    return null;
+  return isRequestedYoutubeAlbum(trackRequest, actual.album) ? null : actual.album;
+}
+
+async function youtubeAlbumDurations(params: IdentityParams, durationGapMs: number) {
+  const { actual, parsed, trackRequest } = params;
+  const recordingMbid = readRecordingMbid(trackRequest.recordingMbid);
+  const albumName = youtubeAlternateAlbum(params);
+  if (!recordingMbid || !albumName || durationGapMs > MATCH_POLICY.maxDurationGapMs) return [];
+
+  const { artist, artists, mbReleaseGroupId } = parsed.common;
+  const wantedArtists = [trackRequest.artistName, ...trackRequest.artistAliases];
+  if (bestArtistSimilarity(wantedArtists, [artist || "", ...(artists ?? [])]) !== 1) return [];
+
+  const taggedAlbum = { ...trackRequest, albumName };
+  const fileGroup = mbReleaseGroupId?.toLowerCase();
+  const fileRelease = actual.releaseMbid?.toLowerCase();
+  const lookup = await getRecordingReleases(recordingMbid).catch(() => null);
+  return (lookup?.placements ?? [])
+    .filter(
+      (placement) =>
+        placement.status === "Official" &&
+        (!fileGroup || placement.releaseGroupMbid.toLowerCase() === fileGroup) &&
+        (!fileRelease || placement.releaseMbid.toLowerCase() === fileRelease) &&
+        (isRequestedYoutubeAlbum(taggedAlbum, placement.releaseTitle) ||
+          isRequestedYoutubeAlbum(taggedAlbum, placement.releaseGroupTitle)),
+    )
+    .flatMap((placement) => placement.tracks.map((track) => track.durationMs))
+    .filter((duration): duration is number => duration != null && duration > 0);
+}
+
+async function evaluateWithCatalogueDurations(params: IdentityParams) {
   const initial = evaluateDownloadedRecordingIdentity(params);
   const { parsed, trackRequest, actual, options } = params;
   const actualDurationMs = actual.durationMs;
-  if (
-    !trackRequest.recordingMbid ||
-    !trackRequest.releaseMbid ||
-    !actualDurationMs ||
-    !hasOnlyPressingDurationMismatch(initial) ||
-    conflictsWithPressingGroup(parsed, trackRequest, initial.verification)
-  )
+  if (!trackRequest.recordingMbid || !actualDurationMs || !hasOnlyPressingDurationMismatch(initial))
     return initial;
 
-  const release = options.release ?? (await options.loadPressingRelease?.().catch(() => null));
-  if (!release) return initial;
-  const pressingDurationsMs = sameRecordingPressingDurations(trackRequest, release).filter(
-    (duration) => Math.abs(duration - actualDurationMs) <= MATCH_POLICY.selectedDurationGapMs,
-  );
+  const nearFile = (duration: number) =>
+    Math.abs(duration - actualDurationMs) <= MATCH_POLICY.selectedDurationGapMs;
+  let pressingDurationsMs: number[] = [];
+  if (
+    trackRequest.releaseMbid &&
+    !conflictsWithPressingGroup(parsed, trackRequest, initial.verification)
+  ) {
+    const release = options.release ?? (await options.loadPressingRelease?.().catch(() => null));
+    if (release)
+      pressingDurationsMs = sameRecordingPressingDurations(trackRequest, release).filter(nearFile);
+  }
+  if (!pressingDurationsMs.length) {
+    const alternates = await youtubeAlbumDurations(
+      params,
+      initial.verification.durationGapMs ?? Infinity,
+    );
+    pressingDurationsMs = alternates.filter(nearFile);
+  }
   if (!pressingDurationsMs.length) return initial;
   return evaluateDownloadedRecordingIdentity({
     ...params,
@@ -853,7 +895,7 @@ export async function validateDownloadedTrackFile({
 
   // The caller resolves a folder's ISRCs once and passes each file's recording
   // here. A file without a resolved ISRC validates exactly as before.
-  const { decision, reason, contradictions, verification } = await evaluateWithPressingDurations({
+  const { decision, reason, contradictions, verification } = await evaluateWithCatalogueDurations({
     parsed,
     actual,
     trackRequest,
