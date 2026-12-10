@@ -36,6 +36,7 @@ import {
   parseListingTitle,
   readIsrc,
   readRecordingMbid,
+  titleMatchText,
   titleSimilarity,
   verifyDownloadedRecording,
 } from "./nativeMatcher.ts";
@@ -685,9 +686,24 @@ function conflictsWithPressingGroup(
 
 type IdentityParams = Parameters<typeof evaluateDownloadedRecordingIdentity>[0];
 
-function youtubeAlternateAlbum({ actual, source, trackRequest }: IdentityParams) {
-  if (source !== "ytdlp" || actual.raw.song !== true || !actual.album || !trackRequest.albumName)
-    return null;
+function youtubeAlternateAlbum({ actual, parsed, source, trackRequest }: IdentityParams) {
+  if (source !== "ytdlp" || !actual.album || !trackRequest.albumName) return null;
+  // A held file can outlive its search result. In that case require the original
+  // title tag verbatim after normalization, before YouTube title cleanup.
+  // Keep the video checks active and require catalogue evidence for the album.
+  if (actual.raw.song !== true) {
+    const tagTitle = titleMatchText(parsed.common.title);
+    if (
+      actual.raw.song != null ||
+      actual.provider.id ||
+      actual.provider.uploader ||
+      actual.raw.title ||
+      !tagTitle ||
+      tagTitle !== titleMatchText(trackRequest.trackName)
+    ) {
+      return null;
+    }
+  }
   return isRequestedYoutubeAlbum(trackRequest, actual.album) ? null : actual.album;
 }
 
