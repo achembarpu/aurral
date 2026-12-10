@@ -969,6 +969,39 @@ test("a YouTube Music song can use the recording's known length on its tagged al
   }
 });
 
+test("numbered song parts allow standard abbreviations and reject a different part", async () => {
+  const validate = (title: string, filePath = "/staging/12.flac", duration = 74.533) =>
+    validateDownloadedTrackFile({
+      request: {
+        artistName: "Pink Floyd",
+        trackName: "Another Brick in the Wall, Part 3",
+        albumName: "The Wall",
+        durationMs: 77533,
+      },
+      filePath,
+      source: "usenet",
+      options: {
+        strict: true,
+        parseFile: stubParseFile(
+          stubParsed({ title, artist: "Pink Floyd", album: "The Wall" }, duration),
+        ),
+      },
+    });
+
+  assert.equal((await validate("Another Brick in the Wall, Pt. 3")).valid, true);
+  for (const result of [
+    await validate("Another Brick in the Wall, Pt. 2", undefined, 77.533),
+    await validate(
+      "Another Brick in the Wall, Part 3",
+      "/staging/Pink Floyd - Another Brick in the Wall, Pt. 2.flac",
+      77.533,
+    ),
+  ]) {
+    assert.equal(result.decision, POST_DOWNLOAD_DECISIONS.CONFLICTED);
+    assert.ok(result.contradictions?.includes("numbered-part"));
+  }
+});
+
 test("a release-track ID does not contradict a different recording ID on its own", async () => {
   const recordingMbid = "5793e040-ff21-4389-a99f-50e01b3e3554";
   const releaseTrackMbid = "14e1136f-eed9-42e5-9a7f-d6744b34eb1d";
