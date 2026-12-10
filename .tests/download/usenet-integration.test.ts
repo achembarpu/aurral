@@ -1,5 +1,6 @@
 import { test, beforeEach, afterAll, vi } from "vite-plus/test";
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import * as v from "valibot";
 import { createTrackedJob, isStepFrom, trackedJob, usenetCandidate } from "./fixtures.ts";
@@ -20,7 +21,7 @@ const [
   { prowlarrClient },
   { downloadTracker },
   { albumOf, processSourcePipelinePayload, resolveTrack },
-  { usenetSource, tidarrSource },
+  { downloadedAudioFiles, usenetSource, tidarrSource },
   { nzbgetClient },
   { SabnzbdClient, sabnzbdClient },
   { TidarrClient },
@@ -601,6 +602,18 @@ test("SABnzbd client uploads the NZB file", async () => {
   } finally {
     await server.close();
   }
+});
+
+test("a disconnected completed-download mount is not reported as an empty release", async () => {
+  const storage = "/disconnected-usenet-mount/album";
+  const unavailable = Object.assign(new Error("Transport endpoint is not connected"), {
+    code: "ENOTCONN",
+  });
+  const stat = fs.stat.bind(fs);
+  vi.spyOn(fs, "stat").mockImplementation((file, options) =>
+    file === storage ? Promise.reject(unavailable) : stat(file, options),
+  );
+  await assert.rejects(downloadedAudioFiles({ storage }, "sabnzbd"), { code: "ENOTCONN" });
 });
 
 test("SABnzbd client reads the completed download folder", async () => {

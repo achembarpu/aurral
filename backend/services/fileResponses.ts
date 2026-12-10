@@ -10,6 +10,17 @@ const MISSING_FILE_CODES = new Set<string | number | undefined>([
   "ENAMETOOLONG",
 ]);
 
+export function respondToUnavailableFile(res: ServerResponse, error: unknown) {
+  const code = asAppError(error)?.code;
+  if (code !== "ENOTCONN" && code !== "ESTALE") return false;
+  res.writeHead(503, {
+    "Cache-Control": "no-store",
+    "Content-Type": "text/plain; charset=utf-8",
+  });
+  res.end("File storage unavailable");
+  return true;
+}
+
 export function sendFile(
   req: IncomingMessage,
   res: ServerResponse,
@@ -41,6 +52,7 @@ function handleSendError(
     res.end();
     return;
   }
+  if (respondToUnavailableFile(res, error)) return;
   if (IGNORED_FILE_STATUSES.has(failure?.status) || MISSING_FILE_CODES.has(failure?.code)) {
     resolve(false);
     return;

@@ -26,7 +26,7 @@ import {
   buildTrackFileName,
   commitDownloadedFile,
   joinUnderRoot,
-  writeAudioMetadata,
+  writeImportedFileMetadata,
 } from "../downloadUtils.ts";
 import { logger } from "../logger.ts";
 import {
@@ -1159,13 +1159,16 @@ async function commitValidatedDownload(params: {
     buildTrackFileName(job, path.extname(filePath).toLowerCase() || ".flac"),
   );
   const committed = await withPipelineCommitLock(payload, async () => {
-    if (!inPlace) {
-      await writeAudioMetadata(filePath, resolvedTrack);
-      recordTrackJobMoving(job);
-    }
+    if (!inPlace) recordTrackJobMoving(job);
     const committedFinalPath = inPlace
       ? filePath
       : await commitDownloadedFile(filePath, finalPath, { preserveSource: shared() });
+    if (!inPlace) {
+      await writeImportedFileMetadata(committedFinalPath, resolvedTrack, {
+        source: source.id,
+        jobId: job.id,
+      });
+    }
     const outcome = { recorded: false };
     const result = await finalizePipelineJobSuccess({
       downloadTracker,

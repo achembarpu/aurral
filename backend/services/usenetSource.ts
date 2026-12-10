@@ -89,9 +89,16 @@ function historyState(item: HistoryItem) {
   return "pending";
 }
 
+const missingDownloadPath = (error: unknown) => {
+  const code = asAppError(error)?.code;
+  if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+  return null;
+};
+
 async function audioFilesUnder(root: string, depth = 0): Promise<string[]> {
   if (depth > 7) return [];
-  const entries = await fs.readdir(root, { withFileTypes: true }).catch(() => []);
+  const entries =
+    (await fs.readdir(root, { withFileTypes: true }).catch(missingDownloadPath)) ?? [];
   const files = entries
     .filter((entry) => entry.isFile() && isAudioFile(entry.name))
     .map((entry) => path.join(root, entry.name));
@@ -114,7 +121,7 @@ export async function downloadedAudioFiles(item: HistoryItem, clientKey: string)
   );
   const found = new Map<string, string>();
   for (const root of roots) {
-    const stat = await fs.stat(root).catch(() => null);
+    const stat = await fs.stat(root).catch(missingDownloadPath);
     if (stat?.isFile() && isAudioFile(root)) found.set(root, path.basename(root));
     if (!stat?.isDirectory()) continue;
     for (const file of await audioFilesUnder(root))
