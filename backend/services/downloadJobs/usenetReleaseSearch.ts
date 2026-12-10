@@ -255,6 +255,15 @@ function containsPhrase(words: string[], phrase: string) {
   return phraseSpans(words, phrase).length > 0;
 }
 
+// In "Sabrina Starke - Lean On Me The Songs Of Bill Withers", the name after
+// "songs of" is the songwriter. The prefix still names the actual performer.
+function containsPerformer(words: string[], name: string) {
+  return phraseSpans(words, name).some(([start]) => {
+    const creditStart = words[start - 1] === "the" ? start - 1 : start;
+    return words[creditStart - 2] !== "songs" || words[creditStart - 1] !== "of";
+  });
+}
+
 // A self-titled album only counts when its title appears apart from the
 // artist's name: "A New Found Glory - From The Screen To Your Stereo" names
 // the artist once and is a different album. "Queen II" still names both.
@@ -328,7 +337,7 @@ function matchReleaseTitle(title: string, request: ReturnType<typeof readRelease
   );
   const hasArtist =
     (request.compilation && hasAlbum) ||
-    (hasAlbum ? albumArtists : request.artists).some((name) => containsPhrase(words, name));
+    (hasAlbum ? albumArtists : request.artists).some((name) => containsPerformer(words, name));
   const hasTrack = request.tracks.some((track) => containsPhrase(words, track));
   // A release must be the requested version: a remix or radio edit of the
   // track is not downloaded for the original, nor an acoustic album for the

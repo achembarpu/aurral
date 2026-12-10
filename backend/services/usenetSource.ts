@@ -36,15 +36,19 @@ import {
   getIsrcRecordingAliases,
   getRecordingReleases,
   getSingleSourceAlbum,
+  searchTracks,
 } from "./providers/metadataProvider.ts";
 import { orderAdvertisedQualityCandidates } from "./qualityProfileModel.ts";
 import { getQualityProfile } from "./qualityProfile.ts";
 import { releaseIdentity } from "./tidarrClient.ts";
 import { isUsenetClientKey, type NzbSourceId } from "./usenetClientCommon.ts";
+import { sameVersion } from "./releaseManifest.ts";
+import { bestArtistSimilarity, titleSimilarity } from "./trackMatching/nativeMatcher.ts";
 
 const MIN_CANDIDATES = 2;
 const MAX_CANDIDATES = 5;
 const MAX_ALTERNATE_ALBUM_QUERIES = 3;
+const CATALOGUE_SEARCH_DURATION_GAP_MS = 5000;
 const MANUAL_RESULTS = 100;
 const SKIPPED_FOLDERS = new Set(["__macosx", ".sync", ".ds_store"]);
 
@@ -181,10 +185,47 @@ async function* recordingReleasePlacements(recordingMbid: string) {
   }
 }
 
-async function* otherOfficialAlbumTitles(track: ResolvedTrack, recordingMbid: string) {
+async function findCatalogueTrack(track: ResolvedTrack, artist: string) {
+  const { trackName, durationMs } = track;
+  if (!trackName || !durationMs) return null;
+  const artistMbid = track.artistName?.trim() === artist ? track.artistMbid : null;
+  const results = await searchTracks(trackName, { artistName: artist }).catch(() => []);
+  const matches = new Map(
+    results
+      .filter(
+        (hit) =>
+          UUID_REGEX.test(hit.recordingId) &&
+          (!artistMbid || artistMbid === hit.artistId) &&
+          bestArtistSimilarity(artist, hit.artistName) === 1 &&
+          titleSimilarity(trackName, hit.title) === 1 &&
+          sameVersion(trackName, hit.title) &&
+          hit.durationMs != null &&
+          Math.abs(hit.durationMs - durationMs) <= CATALOGUE_SEARCH_DURATION_GAP_MS,
+      )
+      .map((hit) => [hit.recordingId, hit]),
+  );
+  return matches.size === 1 ? (matches.values().next().value ?? null) : null;
+}
+
+async function alternateAlbumContext(track: ResolvedTrack, artist: string) {
+  const discovered = track.trackMbid ? null : await findCatalogueTrack(track, artist);
+  const recordingMbid = track.trackMbid || discovered?.recordingId;
+  if (!recordingMbid || !UUID_REGEX.test(recordingMbid)) return null;
+  const catalogueAlbum =
+    discovered?.albumId && discovered.albumTitle
+      ? { id: discovered.albumId, title: discovered.albumTitle }
+      : null;
+  return { recordingMbid, catalogueAlbum };
+}
+
+async function* otherOfficialAlbumTitles(
+  track: ResolvedTrack,
+  recordingMbid: string,
+  catalogueAlbum: { id: string; title: string } | null,
+) {
   const groups = new Set([track.albumMbid?.toLowerCase()]);
   const titles = new Set(["", newznabQueryText(track.albumName).toLowerCase()]);
-  const source = await sourceAlbumForSingle(track, recordingMbid);
+  const source = catalogueAlbum ?? (await sourceAlbumForSingle(track, recordingMbid));
   if (source && !titles.has(newznabQueryText(source.title).toLowerCase())) {
     groups.add(source.id);
     titles.add(newznabQueryText(source.title).toLowerCase());
@@ -199,7 +240,6 @@ async function* otherOfficialAlbumTitles(track: ResolvedTrack, recordingMbid: st
     groups.add(placement.releaseGroupMbid);
     titles.add(queryTitle);
     yield title;
-    if (groups.size > MAX_ALTERNATE_ALBUM_QUERIES) break;
   }
 }
 
@@ -319,10 +359,18 @@ function nzbSource(id: NzbSourceId) {
       return ranked;
     }
     async function searchOtherAlbums(request: ResolvedTrack, excluded: ReadonlySet<string>) {
-      const { trackMbid } = request;
-      const artist = newznabQueryText(trackSearchArtist(request));
-      if (!artist || !trackMbid || !UUID_REGEX.test(trackMbid)) return [];
-      for await (const title of otherOfficialAlbumTitles(request, trackMbid)) {
+      const performer = trackSearchArtist(request);
+      const artist = newznabQueryText(performer);
+      if (!artist) return [];
+      const lookup = await alternateAlbumContext(request, performer);
+      if (!lookup) return [];
+      let searches = 0;
+      for await (const title of otherOfficialAlbumTitles(
+        request,
+        lookup.recordingMbid,
+        lookup.catalogueAlbum,
+      )) {
+        searches += 1;
         await collect(`${artist} ${newznabQueryText(title)}`);
         const matches = ordered(
           {
@@ -335,6 +383,7 @@ function nzbSource(id: NzbSourceId) {
           excluded,
         ).filter((entry) => entry.resolvedAlbumName);
         if (matches.length || lastError) return matches;
+        if (searches >= MAX_ALTERNATE_ALBUM_QUERIES) break;
       }
       return [];
     }

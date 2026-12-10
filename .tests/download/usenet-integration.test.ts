@@ -31,6 +31,7 @@ const [
   { newznabQueryText, rankUsenetReleases, selectRankedUsenetCandidates },
   { dbOps },
   { db },
+  metadataProvider,
 ] = await setupIsolatedBackend(
   "usenet-integration",
   () => import("../../backend/services/prowlarrClient.ts"),
@@ -46,10 +47,12 @@ const [
   () => import("../../backend/services/downloadJobs/usenetReleaseSearch.ts"),
   () => import("../../backend/db/helpers/index.ts"),
   () => import("../../backend/config/db-sqlite.ts"),
+  () => import("../../backend/services/providers/metadataProvider.ts"),
 );
 
 beforeEach(() => {
   resetDatabase(db);
+  vi.spyOn(metadataProvider, "searchTracks").mockResolvedValue([]);
 });
 
 afterAll(async () => {
@@ -1459,6 +1462,71 @@ test("Usenet searches an EP's linked source album only when it contains the exac
   assert.equal(track.trackMbid, recordingId);
 });
 
+test.each([false, true])(
+  "Usenet can find the studio album for a track without an ID (%s ambiguous)",
+  async (ambiguous) => {
+    vi.mocked(metadataProvider.searchTracks).mockRestore();
+    const artist = ambiguous ? "Other Catalogue Band" : "Missing ID Band";
+    const recordingId = "10ffffff-1111-4111-8111-001111111114";
+    const item = {
+      recordingId,
+      title: "Its Own Song",
+      artistName: artist,
+      albumId: "20ffffff-1111-4111-8111-001111111114",
+      albumTitle: "The Studio Album",
+      durationMs: 214000,
+    };
+    vi.spyOn(http, "get").mockImplementation(async (url) => {
+      assert.equal(new URL(url).pathname, "/v1/search/track");
+      const other = { ...item, recordingId: "10ffffff-1111-4111-8111-001111111115" };
+      const tracks = [
+        item,
+        { ...other, artistName: "Cover Band" },
+        { ...other, durationMs: 190000 },
+      ];
+      if (ambiguous) tracks.push(other);
+      return { status: 200, statusText: "OK", data: { tracks }, headers: {} };
+    });
+    vi.spyOn(prowlarrClient, "getEnabledUsenetIndexers").mockResolvedValue([]);
+    const studio = `${artist} Studio Album`;
+    vi.spyOn(prowlarrClient, "search").mockImplementation(async (query) =>
+      query === studio
+        ? [
+            releaseFixture({
+              title: `${artist} - The Studio Album FLAC`,
+              guid: "studio-nzb",
+              downloadUrl: "https://nzb.invalid/studio",
+            }),
+          ]
+        : [],
+    );
+    const job = trackedJob(
+      downloadTracker,
+      createTrackedJob(
+        downloadTracker,
+        {
+          artistName: artist,
+          trackName: item.title,
+          albumName: "A Compilation",
+          durationMs: 211000,
+        },
+        "usenet-missing-recording-id",
+      ),
+    );
+    const track = resolveTrack({}, job);
+    const candidates = await usenetSource.albums.search(albumOf(null, job), {
+      track,
+      denied: new Set(),
+      upgrade: null,
+    });
+    assert.deepEqual(
+      candidates.map((entry) => entry.id),
+      ambiguous ? [] : ["studio-nzb"],
+    );
+    assert.equal(track.trackMbid ?? null, null);
+  },
+);
+
 test.each([0, 1, 2])("Usenet searches alternate albums with %i primary hits", async (count) => {
   const suffix = String(count + 1);
   const original = `10ffffff-1111-4111-8111-00111111111${suffix}`;
@@ -1641,6 +1709,21 @@ function admitted(titles: string[], context: Parameters<typeof rankUsenetRelease
     .filter((entry) => entry.releaseAdmissible)
     .map((entry) => [entry.raw.release.title, entry.resolvedAlbumName ? "album" : "track"]);
 }
+
+test("a Usenet songbook cannot count its songwriter as the performer", () => {
+  const album = "Bill Withers - Still Bill (1972) FLAC AOS";
+  assert.deepEqual(
+    admitted(
+      [
+        "Sabrina Starke - Lean On Me The Songs Of Bill Withers",
+        "Sabrina.Starke-Lean.On.Me.The.Songs.Of.Bill.Withers-FLAC",
+        album,
+      ],
+      { artistName: "Bill Withers", albumName: "Still Bill", trackName: "Lean On Me" },
+    ),
+    [[album, "album"]],
+  );
+});
 
 test("Usenet album posts can spell an artist's ampersand as Dutch en", () => {
   const album = "Suzan_En_Freek-Dromen_In_Kleur-NL-24BIT-WEB-FLAC-2021-AOVF_Classics";
