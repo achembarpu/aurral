@@ -1489,17 +1489,25 @@ test.each([false, true])(
     });
     vi.spyOn(prowlarrClient, "getEnabledUsenetIndexers").mockResolvedValue([]);
     const studio = `${artist} Studio Album`;
-    vi.spyOn(prowlarrClient, "search").mockImplementation(async (query) =>
-      query === studio
-        ? [
-            releaseFixture({
-              title: `${artist} - The Studio Album FLAC`,
-              guid: "studio-nzb",
-              downloadUrl: "https://nzb.invalid/studio",
-            }),
-          ]
-        : [],
-    );
+    vi.spyOn(prowlarrClient, "search").mockImplementation(async (query) => {
+      if (!ambiguous && query === `${artist} ${item.title}`) {
+        return [
+          releaseFixture({
+            title: `Radio Archive - ${artist} - ${item.title} MP3`,
+            guid: "loose-track",
+            downloadUrl: "https://nzb.invalid/track",
+          }),
+        ];
+      }
+      if (query !== studio) return [];
+      return ["LP", "WEB"].map((source) =>
+        releaseFixture({
+          title: `${artist} - The Studio Album ${source} 24BIT FLAC`,
+          guid: `studio-${source.toLowerCase()}`,
+          downloadUrl: `https://nzb.invalid/studio-${source}`,
+        }),
+      );
+    });
     const job = trackedJob(
       downloadTracker,
       createTrackedJob(
@@ -1521,7 +1529,7 @@ test.each([false, true])(
     });
     assert.deepEqual(
       candidates.map((entry) => entry.id),
-      ambiguous ? [] : ["studio-nzb"],
+      ambiguous ? [] : ["studio-web", "studio-lp", "loose-track"],
     );
     assert.equal(track.trackMbid ?? null, null);
   },

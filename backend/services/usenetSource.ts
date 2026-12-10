@@ -49,6 +49,7 @@ const MIN_CANDIDATES = 2;
 const MAX_CANDIDATES = 5;
 const MAX_ALTERNATE_ALBUM_QUERIES = 3;
 const CATALOGUE_SEARCH_DURATION_GAP_MS = 5000;
+const VINYL_LISTING = /(?:^|[\s._-])(?:lp|vinyl)(?=$|[\s._-])/iu;
 const MANUAL_RESULTS = 100;
 const SKIPPED_FOLDERS = new Set(["__macosx", ".sync", ".ds_store"]);
 
@@ -304,12 +305,17 @@ function nzbSource(id: NzbSourceId) {
       releaseIdentity(release.guid) || releaseKey(release);
     const ordered = (request = context, excluded?: ReadonlySet<string>) => {
       const identities = new Set(excluded);
-      return orderAdvertisedQualityCandidates(
-        rankUsenetReleases(found, request).filter(
-          (entry) => entry.releaseAdmissible && (!albumGrab || entry.resolvedAlbumName),
-        ),
-        quality,
-      ).filter((entry) => {
+      const ranked = rankUsenetReleases(found, request).filter(
+        (entry) => entry.releaseAdmissible && (!albumGrab || entry.resolvedAlbumName),
+      );
+      if (request !== context) {
+        // A vinyl archive can contain one file per side instead of individual tracks.
+        ranked.sort(
+          (left, right) =>
+            Number(VINYL_LISTING.test(left.raw.file)) - Number(VINYL_LISTING.test(right.raw.file)),
+        );
+      }
+      return orderAdvertisedQualityCandidates(ranked, quality).filter((entry) => {
         const identity = identityOf(entry.raw.release);
         if (identities.has(identity)) return false;
         identities.add(identity);
@@ -400,9 +406,10 @@ function nzbSource(id: NzbSourceId) {
       if (!track || primary.length >= MIN_CANDIDATES || lastError) return primary;
       const excluded = new Set(primary.map(({ raw }) => identityOf(raw.release)));
       const alternate = await searchOtherAlbums(track, excluded);
-      return primary.concat(
-        selectUsenetAlbumCandidates(alternate, MAX_CANDIDATES - primary.length, 0),
-      );
+      const albums = selectUsenetAlbumCandidates(alternate, MAX_CANDIDATES - primary.length, 0);
+      return primary.some((entry) => entry.resolvedAlbumName)
+        ? primary.concat(albums)
+        : albums.concat(primary);
     }
     const candidates = await selectCandidates();
     if (candidates.length === 0 && lastError && found.length === 0)
