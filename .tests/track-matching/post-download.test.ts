@@ -969,6 +969,50 @@ test("a YouTube Music song can use the recording's known length on its tagged al
   }
 });
 
+test("a dated named remix can include its credited guest beside the year", async () => {
+  const validate = (
+    tag: string,
+    artist = "Michael Jackson, Akon",
+    duration = 254.166,
+    featuredArtists: string[] = [],
+  ) =>
+    validateDownloadedTrackFile({
+      request: {
+        artistName: "Michael Jackson",
+        trackName: "Wanna Be Startin' Somethin' 2008 (Thriller 25th Anniversary Remix)",
+        albumName: "Thriller 25 - Super Deluxe Edition",
+        durationMs: 254000,
+        featuredArtists,
+      },
+      filePath: "/staging/abc123DEF45.m4a",
+      source: "ytdlp",
+      options: {
+        strict: true,
+        parseFile: stubParseFile(
+          stubParsed({ title: tag, artist, album: "Thriller 40" }, duration, {
+            lossless: false,
+            bitrate: 128000,
+            container: "MPEG-4",
+            codec: "AAC",
+          }),
+        ),
+      },
+    });
+
+  const title = "Wanna Be Startin' Somethin' (2008 with Akon) (Thriller 25th Anniversary Remix)";
+  const verified = await validate(title);
+  assert.equal(verified.decision, POST_DOWNLOAD_DECISIONS.VERIFIED, verified.reason ?? "");
+  for (const result of [
+    await validate(title, "Michael Jackson"),
+    await validate(title, undefined, undefined, ["A Different Guest"]),
+    await validate(title.replace("2008", "2009")),
+    await validate(title.replace("Thriller 25th Anniversary Remix", "Club Remix")),
+    await validate(title, undefined, 257),
+  ]) {
+    assert.equal(result.valid, false);
+  }
+});
+
 test("numbered song parts allow standard abbreviations and reject a different part", async () => {
   const validate = (title: string, filePath = "/staging/12.flac", duration = 74.533) =>
     validateDownloadedTrackFile({
