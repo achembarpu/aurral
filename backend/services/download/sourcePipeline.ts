@@ -28,7 +28,7 @@ import {
   buildTrackFileName,
   commitDownloadedFile,
   joinUnderRoot,
-  writeAudioMetadata,
+  writeImportedFileMetadata,
 } from "../downloadUtils.ts";
 import { logger } from "../logger.ts";
 import {
@@ -1231,7 +1231,6 @@ async function importFile(step: Step, filePath: string, quality: Validation["qua
     let committedFinalPath = filePath;
     if (!inPlace) {
       const keepSourceAlbum = keepsDeliveredAlbum(step);
-      await writeAudioMetadata(filePath, step.track, { cover, keepSourceAlbum });
       recordTrackJobMoving(job);
       const finalPath = path.join(
         joinUnderRoot(resolveDownloadRoot(), String(payload.destination || "").trim()),
@@ -1242,6 +1241,7 @@ async function importFile(step: Step, filePath: string, quality: Validation["qua
         preserveSource,
         job,
       });
+      await writeImportedFileMetadata(committedFinalPath,step.track,{source:step.source.id,jobId:job.id,cover,keepSourceAlbum});
     }
     const album = candidate?.resolvedAlbumName;
     const outcome = {recorded:false};
