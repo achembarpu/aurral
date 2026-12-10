@@ -74,6 +74,7 @@ function stubParsed(
       trackNumber: tags.track ?? undefined,
       discNumber: tags.disc ?? undefined,
       mbRecordingId: tags.mbid,
+      mbReleaseTrackId: tags.mbReleaseTrackId,
       mbReleaseGroupId: tags.mbReleaseGroupId,
       isrcs: tags.isrc,
     },
@@ -954,6 +955,34 @@ test("a YouTube Music song can use the recording's known length on its tagged al
   } finally {
     vi.mocked(getRecordingReleases).mockReset();
   }
+});
+
+test("a release-track ID does not contradict a different recording ID on its own", async () => {
+  const recordingMbid = "5793e040-ff21-4389-a99f-50e01b3e3554";
+  const releaseTrackMbid = "14e1136f-eed9-42e5-9a7f-d6744b34eb1d";
+  const validate = (mbid?: string) =>
+    validateDownloadedTrackFile({
+      request: { ...GET_LUCKY, recordingMbid },
+      filePath: "/staging/08 Get Lucky.flac",
+      source: "usenet",
+      options: {
+        parseFile: stubParseFile(
+          stubParsed({
+            title: GET_LUCKY.trackName,
+            artist: GET_LUCKY.artistName,
+            album: GET_LUCKY.albumName,
+            track: 8,
+            mbReleaseTrackId: releaseTrackMbid,
+            mbid,
+          }),
+        ),
+      },
+    });
+  assert.equal((await validate()).decision, POST_DOWNLOAD_DECISIONS.VERIFIED);
+  assert.equal(
+    (await validate("6534ddf7-c48c-478b-b912-1dcc32fda844")).decision,
+    POST_DOWNLOAD_DECISIONS.CONFLICTED,
+  );
 });
 
 test("a collaboration credit preserves the duo's name on another official album", async () => {
