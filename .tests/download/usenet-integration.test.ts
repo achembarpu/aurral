@@ -1576,7 +1576,7 @@ test.each([false, true])(
       if (query !== studio) return [];
       return ["LP", "WEB"].map((source) =>
         releaseFixture({
-          title: `${artist} - The Studio Album ${source} 24BIT FLAC`,
+          title: `${artist} - The Studio Album ${source === "WEB" ? "24-192-WEB-FLAC" : "LP-24BIT-FLAC"}`,
           guid: `studio-${source.toLowerCase()}`,
           downloadUrl: `https://nzb.invalid/studio-${source}`,
         }),
