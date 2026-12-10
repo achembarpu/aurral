@@ -914,7 +914,13 @@ test("a YouTube Music song can use the recording's known length on its tagged al
     tracks: [{ id: "track", trackNumber: 3, discNumber: 1, durationMs: 175000 }],
   };
   vi.mocked(getRecordingReleases).mockResolvedValue({ placements: [placement], complete: false });
-  const validate = (album: string, duration: number, song = true, group?: string) =>
+  const validate = (
+    album: string,
+    duration: number,
+    raw: Record<string, unknown> | null = { song: true },
+    group?: string,
+    title = "Cecilia",
+  ) =>
     validateDownloadedTrackFile({
       request: {
         artistName: "Simon & Garfunkel",
@@ -923,14 +929,14 @@ test("a YouTube Music song can use the recording's known length on its tagged al
         durationMs: 176933,
         recordingMbid,
       },
-      candidate: { raw: { song } },
+      candidate: raw ? { raw } : null,
       filePath: "/staging/abc123DEF45.m4a",
       source: "ytdlp",
       options: {
         strict: true,
         parseFile: stubParseFile(
           stubParsed(
-            { title: "Cecilia", artist: "Simon & Garfunkel", album, mbReleaseGroupId: group },
+            { title, artist: "Simon & Garfunkel", album, mbReleaseGroupId: group },
             duration,
             { lossless: false, bitrate: 128000, container: "MPEG-4", codec: "AAC" },
           ),
@@ -943,12 +949,18 @@ test("a YouTube Music song can use the recording's known length on its tagged al
     assert.equal(matched.actualDurationMs, 174869);
     assert.equal(matched.native?.durationGapMs, 131);
     assert.equal(vi.mocked(getRecordingReleases).mock.calls[0]?.[0], recordingMbid);
+    const held = await validate("Bridge Over Troubled Water", 174.869, null);
+    assert.equal(held.decision, POST_DOWNLOAD_DECISIONS.VERIFIED);
+    assert.equal(held.native?.durationGapMs, 131);
     for (const result of [
       await validate("A Different Album", 174.869),
+      await validate("A Different Album", 174.869, null),
       await validate("Bridge Over Troubled Water (Live)", 174.869),
       await validate("Bridge Over Troubled Water", 170),
-      await validate("Bridge Over Troubled Water", 174.869, false),
-      await validate("Bridge Over Troubled Water", 174.869, true, "different-group"),
+      await validate("Bridge Over Troubled Water", 174.869, { song: false }),
+      await validate("Bridge Over Troubled Water", 174.869, { title: "Cecilia (Official Video)" }),
+      await validate("Bridge Over Troubled Water", 174.869, null, undefined, "Cecilia (Lyrics)"),
+      await validate("Bridge Over Troubled Water", 174.869, null, "different-group"),
     ]) {
       assert.equal(result.valid, false);
     }
