@@ -895,6 +895,44 @@ test("a recording ID tag only counts as a MusicBrainz ID, including one merged i
   );
 });
 
+test("a collaboration credit preserves the duo's name on another official album", async () => {
+  const validate = (artist: string, duration: number) =>
+    validateDownloadedTrackFile({
+      request: {
+        artistName: "Suzan & Freek",
+        trackName: "De Overkant",
+        albumName: "De Overkant",
+        durationMs: 167000,
+      },
+      candidate: { raw: { song: true } },
+      filePath: "/staging/abc123DEF45.m4a",
+      source: "ytdlp",
+      options: {
+        strict: true,
+        parseFile: stubParseFile(
+          stubParsed({ title: "De Overkant", artist, album: "Dromen In Kleur" }, duration, {
+            lossless: false,
+            bitrate: 128000,
+            container: "MPEG-4",
+            codec: "AAC",
+          }),
+        ),
+      },
+    });
+  assert.equal(
+    (await validate("Suzan & Freek, Snelle", 167.884)).decision,
+    POST_DOWNLOAD_DECISIONS.VERIFIED,
+  );
+  assert.notEqual(
+    (await validate("Suzan, The Freek Trio, Snelle", 167.884)).decision,
+    POST_DOWNLOAD_DECISIONS.VERIFIED,
+  );
+  assert.notEqual(
+    (await validate("Suzan & Freek, Snelle", 171)).decision,
+    POST_DOWNLOAD_DECISIONS.VERIFIED,
+  );
+});
+
 test("a file name that puts the artist and album before the title is read by its title", async () => {
   const validate = (fileName: string) =>
     validateDownloadedTrackFile({

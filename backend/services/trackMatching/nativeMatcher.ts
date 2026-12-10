@@ -235,8 +235,9 @@ function coreArtist(name: string | null | undefined) {
 // their artists. "AC/DC" has no spaces around its slash and stays whole.
 function creditedArtists(credit: string | null | undefined) {
   const whole = coreArtist(credit);
-  const parts = whole
-    .split(/\s*[,;]\s*|\s+(?:&|\/|x|×)\s+/iu)
+  const groups = whole.split(/\s*[,;]\s*/u);
+  const parts = groups
+    .flatMap((group) => [group, ...group.split(/\s+(?:&|\/|x|×)\s+/iu)])
     .map((part) => part.trim())
     .filter(Boolean);
   return [...new Set([whole, ...parts])];
