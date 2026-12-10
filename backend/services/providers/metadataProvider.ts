@@ -180,6 +180,7 @@ const musicbrainzReleaseSchema = v.looseObject({
       id: v.optional(v.string()),
       title: v.optional(v.string()),
       "first-release-date": v.optional(v.string()),
+      "secondary-types": v.optional(v.array(v.string())),
     }),
   ),
   "label-info": v.optional(
@@ -299,6 +300,7 @@ export type RecordingReleasePlacement = {
   status: string | null;
   releaseDate: string | null;
   firstReleaseDate: string | null;
+  secondaryTypes: string[];
   tracks: { id: string; trackNumber: number | null; discNumber: number }[];
 };
 export type RecordingReleaseLookup = {
@@ -1820,6 +1822,7 @@ function toRecordingReleasePlacement(
       status: release.status ?? null,
       releaseDate: trimOrNull(release.date),
       firstReleaseDate: trimOrNull(releaseGroup?.["first-release-date"]),
+      secondaryTypes: releaseGroup?.["secondary-types"] ?? [],
       tracks,
     },
   ];
