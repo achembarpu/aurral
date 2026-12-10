@@ -16,6 +16,7 @@ import {
   POST_DOWNLOAD_DECISIONS,
 } from "../../backend/services/trackMatching/index.ts";
 import {
+  getAlbumByMbid,
   getRecordingReleases,
   lookupIds,
 } from "../../backend/services/providers/metadataProvider.ts";
@@ -24,6 +25,9 @@ vi.mock("../../backend/services/providers/metadataProvider.ts", async (importOri
   ...(await importOriginal<
     typeof import("../../backend/services/providers/metadataProvider.ts")
   >()),
+  getAlbumByMbid: vi.fn(async () => {
+    throw new Error("album not in test catalogue");
+  }),
   getRecordingReleases: vi.fn(async () => null),
   lookupIds: vi.fn(),
 }));
@@ -969,6 +973,99 @@ test("a YouTube Music song can use the recording's known length on its tagged al
   }
 });
 
+test("missing runtimes can use two official placements of the requested recording", async () => {
+  const albumMbid = "f343df8e-a06d-4341-aa88-89a7f01e5bf8";
+  const releaseMbid = "7a663ade-ba88-4e04-8a68-ec31583f9570";
+  const recordingMbid = "f184de94-be01-46e9-bbd6-37320d676b35";
+  const trackName = "I Saw Mommy Kissing Santa Claus";
+  const track = {
+    recordingId: recordingMbid,
+    title: trackName,
+    durationMs: null,
+    trackPosition: 1,
+    mediumNumber: 1,
+    credits: [{ name: "Michael Jackson" }, { name: "The Jackson 5" }],
+  };
+  const release = { id: releaseMbid, status: "Official", tracks: [track] };
+  const placement = (group: string, durationMs: number, status = "Official") => ({
+    releaseMbid: `release-${group}`,
+    releaseGroupMbid: group,
+    releaseTitle: null,
+    releaseGroupTitle: null,
+    status,
+    releaseDate: null,
+    firstReleaseDate: null,
+    tracks: [{ id: "track", trackNumber: 1, discNumber: 1, durationMs }],
+  });
+  const album = vi.mocked(getAlbumByMbid);
+  const recordings = vi.mocked(getRecordingReleases);
+  const setRelease = (value: typeof release) =>
+    album.mockResolvedValue({
+      releases: [value],
+    } as Awaited<ReturnType<typeof getAlbumByMbid>>);
+  const validate = (
+    tagTitle = trackName,
+    artist = "Jackson 5",
+    actual = 179.026,
+    requested?: number,
+  ) =>
+    validateDownloadedTrackFile({
+      request: {
+        artistName: "Michael Jackson",
+        trackName,
+        albumMbid,
+        releaseMbid,
+        recordingMbid,
+        durationMs: requested,
+        trackNumber: 1,
+      },
+      filePath: "/staging/song.m4a",
+      source: "ytdlp",
+      options: {
+        strict: true,
+        parseFile: stubParseFile(
+          stubParsed({ title: tagTitle, artist }, actual, {
+            lossless: false,
+            bitrate: 128000,
+            container: "MPEG-4",
+            codec: "AAC",
+          }),
+        ),
+      },
+    });
+
+  try {
+    setRelease(release);
+    recordings.mockResolvedValue({
+      complete: true,
+      placements: [placement("group-a", 179666), placement("group-b", 177400)],
+    });
+    const result = await validate(`${trackName} (Official Video)`);
+    assert.equal(result.decision, POST_DOWNLOAD_DECISIONS.VERIFIED, result.reason ?? "");
+    assert.equal(result.native?.durationGapMs, 640);
+    assert.equal((await validate(trackName, "Another Artist")).valid, false);
+    assert.equal((await validate(`${trackName} (Live)`)).valid, false);
+    assert.equal((await validate(trackName, "Jackson 5", 188)).valid, false);
+    assert.equal((await validate(trackName, "Jackson 5", 179.026, 188000)).valid, false);
+
+    recordings.mockResolvedValue({
+      complete: true,
+      placements: [
+        placement("group-a", 179666),
+        { ...placement("group-a", 179800), releaseMbid: "another-edition" },
+        placement("group-b", 179800, "Bootleg"),
+      ],
+    });
+    assert.equal((await validate()).valid, false);
+
+    setRelease({ ...release, tracks: [{ ...track, recordingId: "another-recording" }] });
+    assert.equal((await validate()).valid, false);
+  } finally {
+    album.mockReset();
+    recordings.mockReset();
+  }
+});
+
 test("a dated named remix can include its credited guest beside the year", async () => {
   const validate = (
     tag: string,
@@ -1337,6 +1434,63 @@ test("real tagged audio: correct recording verifies end to end", { skip: !hasFfm
   assert.equal(outcome.decision, POST_DOWNLOAD_DECISIONS.VERIFIED);
   assert.equal((outcome.actualDurationMs ?? 0) > 3000, true);
   assert.deepEqual(outcome.parsedTags?.artists, ["Daft Punk"]);
+});
+
+test(
+  "boundary padding can explain a short overrun without discounting an interior pause",
+  { skip: !hasFfmpeg },
+  async () => {
+    const check = (name: string, signal: string, title = "Yes Sir, I Can Boogie (Lyrics)") =>
+      validateDownloadedTrackFile({
+        filePath: generateTaggedAudio(name, { title, artist: "Baccara", durationSec: 33, signal }),
+        request: { artistName: "Baccara", trackName: "Yes Sir, I Can Boogie", durationMs: 30000 },
+        source: "ytdlp",
+        options: { strict: true },
+      });
+
+    const padded = await check("edge-padding.mp3", "anoisesrc=d=30:c=pink:r=44100,apad=pad_dur=3");
+    assert.equal(padded.valid, true);
+    assert.ok(padded.native?.evidence.includes("boundary-silence"));
+    assert.ok((padded.actualDurationMs ?? 0) > 32000);
+    const interior = await check(
+      "interior-pause.mp3",
+      "anoisesrc=d=33:c=pink:r=44100,volume=volume=0:enable='between(t,10,13)'",
+    );
+    assert.equal(interior.decision, POST_DOWNLOAD_DECISIONS.AMBIGUOUS);
+    const live = await check(
+      "live-with-padding.mp3",
+      "anoisesrc=d=30:c=pink:r=44100,apad=pad_dur=3",
+      "Yes Sir, I Can Boogie (Live)",
+    );
+    assert.equal(live.decision, POST_DOWNLOAD_DECISIONS.CONFLICTED);
+  },
+);
+
+test("reversed video tags keep the exact version when the original upload metadata is missing", async () => {
+  const check = (artistTag: string) =>
+    validateDownloadedTrackFile({
+      filePath: "/staging/abc123DEF45.m4a",
+      request: {
+        artistName: "Michael Jackson",
+        trackName: "Thriller (Instrumental)",
+        durationMs: 357000,
+      },
+      source: "ytdlp",
+      options: {
+        strict: true,
+        parseFile: stubParseFile(
+          stubParsed({ title: "Michael Jackson", artist: artistTag }, 357, {
+            lossless: false,
+            bitrate: 128000,
+            container: "MPEG-4",
+            codec: "AAC",
+          }),
+        ),
+      },
+    });
+  assert.equal((await check("Thriller [Instrumental]")).valid, true);
+  assert.equal((await check("Thriller [Live]")).valid, false);
+  assert.equal((await check("Thriller")).valid, false);
 });
 
 test(
