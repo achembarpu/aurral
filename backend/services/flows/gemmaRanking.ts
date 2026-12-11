@@ -5,9 +5,8 @@ const candidateIds = "ABCDEFGHIJKLMNOPQR";
 const selectionSize = 5;
 const model = "gemma-4-e2b-it";
 const prefix =
-  "You sequence music in a personalized radio session. Judge only the supplied track evidence. " +
-  "Prioritize the distinctive sound and the requested direction, then choose coherent variety. " +
-  "Follow explicit exclusions. Return exactly five distinct candidate letters in best-first order.";
+  "Choose five tracks for a coherent next play. Favor the seed artist or a strong sound match, " +
+  "then compatible variety. Respect exclusions. Return five different candidate letters in order.";
 let registered: string | undefined;
 let registering: Promise<void> | undefined;
 
@@ -20,10 +19,9 @@ function musicRankingRequest(direction: string, cards: readonly string[]) {
       {
         role: "user",
         content: [
-          "Original request: " + direction,
-          "Applied filters: none",
           ...cards.map((card, index) => ids[index] + ": " + card),
-          "Return exactly five distinct candidate IDs as a JSON list, best fit first.",
+          "Request: " + direction,
+          "Return five unique IDs as a JSON list.",
         ].join("\n"),
       },
     ],
