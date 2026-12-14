@@ -1501,6 +1501,15 @@ const retireTicketmasterSettings: Migration = (db) =>
     DELETE FROM settings WHERE key GLOB 'user:*:nearbyLocation';
   `);
 
+const cacheOfflineMediaDigests: Migration = (db) =>
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS offline_media_digests (
+      path TEXT PRIMARY KEY NOT NULL,
+      fingerprint TEXT NOT NULL,
+      digest TEXT NOT NULL
+    );
+  `);
+
 export const migrations: Migration[] = [
   createAurral3Schema,
   indexFinishedDownloadNames,
@@ -1565,13 +1574,27 @@ export const migrations: Migration[] = [
   indexActiveJobs,
   markAlbumsWithChangedFiles,
   retireTicketmasterSettings,
+  cacheOfflineMediaDigests,
 ];
 
 export function migrate(db: Database.Database, steps: readonly Migration[] = migrations) {
   const applied = () => Number(db.pragma("user_version", { simple: true }));
   if (applied() >= steps.length) return;
   db.transaction(() => {
-    for (const step of steps.slice(applied())) step(db);
+    const previousVersion = applied();
+    // Migration 59 on the deployed Library Sync fork created its digest
+    // table. Dev's migration 59 still needs to run on those databases.
+    const needsForkMigration =
+      steps === migrations &&
+      previousVersion === 59 &&
+      db
+        .prepare("SELECT 1 FROM sqlite_schema WHERE name = 'offline_media_digests' AND type = 'table'")
+        .get() &&
+      !db
+        .prepare("SELECT 1 FROM pragma_table_info('subsonic_stars') WHERE name = 'catalog_json'")
+        .get();
+    const start = needsForkMigration ? previousVersion - 1 : previousVersion;
+    for (const step of steps.slice(start)) step(db);
     db.pragma(`user_version = ${steps.length}`);
   }).immediate();
 }

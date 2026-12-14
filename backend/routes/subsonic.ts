@@ -21,6 +21,7 @@ import { streamLibraryAudioPath } from "../services/friendLibraries/peerClient.t
 import { sendFile } from "../services/fileResponses.ts";
 import { sendViaNode } from "./shared/sendViaNode.ts";
 import { sendImageFile } from "./shared/sendImageFile.ts";
+import { librarySyncCatalog, librarySyncFile } from "../services/subsonicLibrarySync.ts";
 import {
   findUniqueLibrarySong,
   getAlbum,
@@ -80,6 +81,7 @@ const SUPPORTED_EXTENSIONS = [
   { name: "songLyrics", versions: [1] },
   { name: "transcodeOffset", versions: [1] },
   { name: "indexBasedQueue", versions: [1] },
+  { name: "librarySync", versions: [1] },
 ];
 type SubsonicFormat = "xml" | "json";
 
@@ -907,13 +909,31 @@ const SUBSONIC_HANDLERS: Partial<Record<string, SubsonicHandler>> = {
   getcoverart: handleGetCoverArt,
 };
 
-async function handleSubsonicRequest(c: Context<AppEnv>, requestedMethod: string) {
+function handleLibrarySyncRequest(c: Context<AppEnv>, method: string) {
+  c.header("Cache-Control", "private, no-store");
+  if (c.req.method !== "GET") return c.text("Method not allowed", 405, { Allow: "GET" });
+  const key = /^Bearer ([^\s]+)$/i.exec(c.req.header("authorization") ?? "")?.[1];
+  const user = key ? resolveUserFromApiKey(key) : null;
+  if (!user) return c.text("A personal API key is required", 401, { "WWW-Authenticate": "Bearer" });
+  if (method === "getlibrarysyncfile") {
+    return librarySyncFile(
+      user,
+      c.req.query("sha256") ?? "",
+      c.req.header("range"),
+      c.req.header("if-range"),
+    );
+  }
+  const scope = c.req.query("scope") ?? "all";
+  if (scope !== "all" && scope !== "playlists") return c.text("Invalid Library Sync scope", 400);
+  return librarySyncCatalog(user, scope, c.req.header("if-none-match"));
+}
+
+async function handleSubsonicRequest(c: Context<AppEnv>, method: string) {
   // OpenSubsonic formPost: parameters may arrive in a urlencoded body; query wins on conflicts.
   const params: SubsonicParams = { ...(await formParameters(c)), ...c.req.queries() };
   for (const name of DOUBLE_ENCODED_ID_PARAMS) {
     if (Object.hasOwn(params, name)) params[name] = repairDoubleEncodedId(params[name]);
   }
-  const method = requestedMethod.replace(/\.view$/i, "").toLowerCase();
   if (method === "getopensubsonicextensions") {
     // Must be reachable without any authentication parameters so clients can probe capabilities.
     const format = requestedFormat(params);
@@ -949,7 +969,13 @@ async function handleSubsonicRequest(c: Context<AppEnv>, requestedMethod: string
 
 export default new Hono<AppEnv>()
   .basePath("/rest")
-  .all("/:method", bodyLimit({ maxSize: 100 * 1024 }), (c) =>
-    handleSubsonicRequest(c, c.req.param("method")),
-  )
+  .all("/:method", bodyLimit({ maxSize: 100 * 1024 }), (c) => {
+    const method = c.req
+      .param("method")
+      .replace(/\.view$/i, "")
+      .toLowerCase();
+    return method === "getlibrarysync" || method === "getlibrarysyncfile"
+      ? handleLibrarySyncRequest(c, method)
+      : handleSubsonicRequest(c, method);
+  })
   .all("*", (c) => reply(c, failedResponse("xml", 0, "Unsupported request")));

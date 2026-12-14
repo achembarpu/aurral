@@ -502,6 +502,12 @@ export interface MusicbrainzArtistMbidCacheRow {
   updated_at: number;
 }
 
+export interface OfflineMediaDigestsRow {
+  path: string;
+  fingerprint: string;
+  digest: string;
+}
+
 export interface PlayAlbumStatsRow {
   user_id: number;
   album_key: string;

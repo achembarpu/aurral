@@ -520,9 +520,19 @@ not require an API key.
 
 ## Subsonic
 
-| Method          | Path                 | Purpose                               |
-| --------------- | -------------------- | ------------------------------------- |
-| `GET` or `POST` | `/rest/:method.view` | Subsonic and OpenSubsonic API methods |
+| Method          | Path                                     | Purpose                                                                                                                                  |
+| --------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET` or `POST` | `/rest/:method.view`                     | Subsonic and OpenSubsonic API methods                                                                                                    |
+| `GET`           | `/rest/getLibrarySync.view`              | Fetch the offline snapshot. Use `scope=playlists` for the current user's playlists or omit it for the whole Library and those playlists. |
+| `GET`           | `/rest/getLibrarySyncFile.view?sha256=…` | Fetch an original audio file or portable playlist from a snapshot prepared for this user.                                                |
+
+The optional `librarySync` extension uses `Authorization: Bearer` with a
+personal Aurral API key. The catalog is UTF-8 TSV with file type (`A` for
+audio or `P` for playlist), relative path, SHA-256 digest and byte size,
+sorted by type and path. Aurral returns `202` with `Retry-After` during
+preparation and `304` for a matching `If-None-Match`. File downloads
+support a single byte range, strong `ETag` validation and `Repr-Digest`.
+Fetch a fresh catalog if a file changed after the snapshot.
 
 The Subsonic API supports XML and JSON responses. Use the account's Subsonic
 password or token authentication. The instance API key does not work for
