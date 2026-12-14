@@ -8,8 +8,6 @@ const model = "gemma-4-e2b-it";
 const prefix =
   "Choose five tracks for a coherent next play. Favor the seed artist or a strong sound match, " +
   "then compatible variety. Respect exclusions. Return five different candidate letters in order.";
-let registered: string | undefined;
-let registering: Promise<void> | undefined;
 
 function musicRankingRequest(direction: string, cards: readonly string[]) {
   const ids = candidateIds.slice(0, cards.length);
@@ -61,21 +59,6 @@ function readRanking(completion: unknown, count: number): string[] | null {
   return new Set(letters).size === selectionSize ? letters : null;
 }
 
-function registerPrefix(
-  base: string,
-  send: (route: string, method: string, payload: unknown) => Promise<Response>,
-) {
-  if (registered === base || registering) return;
-  registering = send("/v1/chat/prefixes", "PUT", { prefixes: [prefix] })
-    .then((response) => {
-      if (response.ok) registered = base;
-    })
-    .catch(() => undefined)
-    .finally(() => {
-      registering = undefined;
-    });
-}
-
 export async function rankFocusTracks<T extends Candidate>(
   tracks: T[],
   direction: string,
@@ -90,16 +73,6 @@ export async function rankFocusTracks<T extends Candidate>(
     const base = url.href.replace(/\/+$/u, "");
     const key = (await readFile(keyFile, "utf8")).trim();
     if (key.length < 32) return tracks;
-    const send = (route: string, method: string, payload: unknown) =>
-      fetch(base + route, {
-        method,
-        headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-        redirect: "error",
-        signal: AbortSignal.timeout(inferenceTimeoutMs),
-      });
-    registerPrefix(base, send);
-
     const slate = tracks.slice(0, candidateIds.length);
     const cards = slate.map((track) =>
       [track.artistName, track.trackName, track.albumName, track.releaseYear]
@@ -107,11 +80,13 @@ export async function rankFocusTracks<T extends Candidate>(
         .map(compact)
         .join(" | "),
     );
-    const response = await send(
-      "/v1/chat/completions",
-      "POST",
-      musicRankingRequest(direction, cards),
-    );
+    const response = await fetch(base + "/v1/chat/completions", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
+      body: JSON.stringify(musicRankingRequest(direction, cards)),
+      redirect: "error",
+      signal: AbortSignal.timeout(inferenceTimeoutMs),
+    });
     if (!response.ok) return tracks;
     const letters = readRanking(await response.json(), slate.length);
     if (!letters) return tracks;
