@@ -19,7 +19,7 @@ import {
 import { deferForInactiveOwner } from "../downloadJobs/playlistOwnerStatus.ts";
 import { AURRAL_FLOWS_DIR, resolveDownloadRoot } from "../downloadPaths.ts";
 import { readOnlyFolderPaths } from "../libraryFolders.ts";
-import { hasVerifiedImport, rememberImport } from "./importReceipt.ts";
+import { canRemoveCompletedDownload, rememberImport } from "./importReceipt.ts";
 import { isLibraryScanActive, scheduleLibraryScan } from "../libraryScanWorker.ts";
 import {
   buildResolvedJobTrack as buildResolvedTrack,
@@ -50,6 +50,7 @@ import {
 import {
   buildSourceCandidates,
   formatNoSuitableResultsReason,
+  POST_DOWNLOAD_DECISIONS,
   selectVerifiedDownloadedFile,
   toPipelineCandidate,
   usableEvaluationEntries,
@@ -252,19 +253,22 @@ async function resolveDownloadedFile(directory: string, returned: string) {
 async function settleSourceHandover({
   directory,
   hasUsers,
-  cleanupImported,
+  cleanupCompleted,
+  rejected,
   discard,
   onDiscardError,
 }: {
   directory: string;
   hasUsers: () => boolean;
-  cleanupImported: ReturnType<NonNullable<DownloadSource["cleanupAfterImport"]>>;
+  cleanupCompleted: ReturnType<NonNullable<DownloadSource["cleanupCompleted"]>>;
+  rejected: boolean;
   discard?: () => Promise<unknown>;
   onDiscardError: (error: unknown) => void;
 }) {
-  const canDelete = async () => (await hasVerifiedImport(directory)) && !hasUsers();
-  if (cleanupImported && (await canDelete())) {
-    await cleanupImported(canDelete).catch(onDiscardError);
+  const canDelete = async () =>
+    (await canRemoveCompletedDownload(directory, rejected)) && !hasUsers();
+  if (cleanupCompleted && (await canDelete())) {
+    await cleanupCompleted(canDelete).catch(onDiscardError);
   } else if (discard && !hasUsers()) {
     await discard().catch(onDiscardError);
   }
@@ -272,12 +276,13 @@ async function settleSourceHandover({
 }
 
 // Release the job's hold on its download. The last consumer cleans up the
-// shared handover. Torrents keep seeding, and SABnzbd needs a verified import.
+// shared handover. Torrents keep seeding. A failed import keeps its SABnzbd source.
 export async function discardSourceWork(
   payload: Pick<SourcePayload, "jobId" | "pendingId">,
   source: DownloadSource,
   {
     imported = false,
+    rejected = false,
     importPaths = [],
     except = new Set([payload.jobId]),
     onDiscardError = (error: unknown) =>
@@ -288,6 +293,7 @@ export async function discardSourceWork(
       }),
   }: {
     imported?: boolean;
+    rejected?: boolean;
     importPaths?: string[];
     except?: ReadonlySet<string>;
     onDiscardError?: (error: unknown) => void;
@@ -303,6 +309,7 @@ export async function discardSourceWork(
       importPaths,
       except,
       imported,
+      rejected,
       onDiscardError,
     });
   for (const jobId of except) downloadTracker.releaseDownloadClient(jobId);
@@ -316,6 +323,7 @@ async function releaseSourceHandover({
   importPaths,
   except,
   imported,
+  rejected,
   onDiscardError,
 }: {
   pendingId: string;
@@ -324,22 +332,30 @@ async function releaseSourceHandover({
   importPaths: string[];
   except: ReadonlySet<string>;
   imported: boolean;
+  rejected: boolean;
   onDiscardError: (error: unknown) => void;
 }) {
-  const cleanupImported = source.cleanupAfterImport?.(pendingId);
+  const cleanupCompleted = source.cleanupCompleted?.(pendingId);
   const directory = handoverDir(source, pendingId);
-  if (cleanupImported) {
+  if (cleanupCompleted) {
     for (const file of importPaths) await rememberImport(directory, file).catch(onDiscardError);
   }
   for (const jobId of except) downloadTracker.releaseDownloadClient(jobId);
   const hasUsers = () =>
     otherUsers(source.id, pendingId, except) ||
-    (Boolean(cleanupImported) && pendingDownloadUsers(source.id, pendingId, except));
+    (Boolean(cleanupCompleted) && pendingDownloadUsers(source.id, pendingId, except));
   const last = !hasUsers();
   await cleanup(stage);
   if (!last || hasUsers()) return;
   const discard = imported ? undefined : source.discard?.bind(source, pendingId);
-  await settleSourceHandover({ directory, hasUsers, cleanupImported, discard, onDiscardError });
+  await settleSourceHandover({
+    directory,
+    hasUsers,
+    cleanupCompleted,
+    rejected,
+    discard,
+    onDiscardError,
+  });
 }
 
 function startSearch(job: DownloadJob, source: DownloadSource) {
@@ -1060,6 +1076,7 @@ async function handleAlbumFinalize(payload: SourcePayload, source: DownloadSourc
   const job = downloadTracker.getJob(payload.jobId);
   if (!job || job.status === "failed" || job.status === "done") return null;
   let imported = false;
+  let rejected = false;
   const importPaths: string[] = [];
   const settled = { ...payload, pendingId: null };
   const next = await finishAlbumGrab(settled, {
@@ -1078,12 +1095,15 @@ async function handleAlbumFinalize(payload: SourcePayload, source: DownloadSourc
       fallbackScanned: false,
       isrcRecordingMbid: null,
     },
+    onRejected: () => {
+      rejected = true;
+    },
     onImported: (file) => {
       imported = true;
       if (file) importPaths.push(file);
     },
   });
-  await discardSourceWork(payload, source, { imported, importPaths });
+  await discardSourceWork(payload, source, { imported, rejected, importPaths });
   return next;
 }
 
@@ -1144,7 +1164,7 @@ async function handleRejectedFinalizedFile({
     const heldPath = path.join(path.dirname(directory), `${job.id}-held${path.extname(filePath)}`);
     if (shared()) await fs.link(filePath, heldPath).catch(() => fs.copyFile(filePath, heldPath));
     else await fs.rename(filePath, heldPath);
-    await discardSourceWork(payload, source);
+    await discardSourceWork(payload, source, { rejected: true });
     const heldPayload = {
       ...payload,
       pendingId: null,
@@ -1164,7 +1184,9 @@ async function handleRejectedFinalizedFile({
     source.id,
     deniedKey(payload, source, candidate?.raw.id),
   );
-  await discardSourceWork(payload, source);
+  await discardSourceWork(payload, source, {
+    rejected: validation.decision === POST_DOWNLOAD_DECISIONS.CONFLICTED,
+  });
   const reason = validation.reason || "download failed track validation";
   if (hasNextTry(payload, source)) return buildNextCandidatePayload(payload, NEXT_TRY);
   return helpers.failOrTryNextSource(payload, job, reason);

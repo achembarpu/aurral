@@ -340,10 +340,42 @@ test.for([true, false])(
     }
     assert.equal(remove.mock.calls.length, 0);
 
-    await discardSourceWork({ jobId: peer, pendingId }, usenetSource);
+    await discardSourceWork({ jobId: peer, pendingId }, usenetSource, { rejected: true });
     assert.equal(remove.mock.calls.length, Number(keepImport));
   },
 );
+
+test("SABnzbd removes an album verified as incomplete even when it yielded no import", async (t) => {
+  const album = await makeAlbum(t, "sab-rejected-album");
+  const folder = join(state.baseDir, "sab-incomplete");
+  await writeTracks(folder, ["Wrong track"]);
+  const client = getDownloadClient("sabnzbd");
+  const pendingId = "sabnzbd:rejected-album";
+  downloadTracker.setDownloading(album.payload.jobId);
+  downloadTracker.updateDownloadMetadata(album.payload.jobId, {
+    downloadSource: "usenet",
+    downloadClientId: pendingId,
+  });
+  vi.spyOn(client, "getHistoryItem").mockResolvedValue({
+    nzo_id: "rejected-album",
+    status: "Completed",
+    storage: folder,
+  });
+  const remove = vi.spyOn(client, "deleteHistoryItem").mockImplementation(async (_, options) => {
+    assert.equal(await options?.canDelete?.(), true);
+    await rm(folder, { recursive: true });
+    return true;
+  });
+  const polled = stepFrom(
+    await runUsenet({ ...album.payload, phase: "poll", pendingId }),
+    "usenet",
+  );
+  assert.equal(remove.mock.calls.length, 0);
+  await runUsenet(polled);
+  assert.equal(remove.mock.calls.length, 1);
+  await assert.rejects(stat(folder), { code: "ENOENT" });
+  assert.ok(album.ids.every((id) => !downloadTracker.getJob(id)?.finalPath));
+});
 
 test("album grabs for two editions that pick the same Usenet release share one download, and both land", async (t) => {
   const { editions, nzbget, start, landed } = await twoEditions(t, "shared-grab");

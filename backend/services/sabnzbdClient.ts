@@ -293,7 +293,11 @@ export class SabnzbdClient {
     const id = String(nzoId || "").trim();
     if (!id) return false;
     const removeHistory = async () => {
-      const result = await this.api("history", { name: "delete", value: id, del_files: 1 });
+      const result = await this.api("history", {
+        name: "delete",
+        value: id,
+        del_files: canDelete ? 0 : 1,
+      });
       return result.status === true;
     };
     if (!deleteFiles) return removeHistory();
@@ -301,12 +305,13 @@ export class SabnzbdClient {
     const cleanup = folderCleanup.then(async () => {
       const item = historyItem || (await this.getHistoryItem(id));
       const others = item && !this.deletesFailedFiles(item) ? await this.otherStorages(item) : null;
-      if (item && others && !sharesStorage(item, others)) {
+      const canRemoveStorage = item && others && !sharesStorage(item, others);
+      if (item && canRemoveStorage) {
         const category = item.category || settings.category;
         const directories = await this.getDownloadDirectories(category);
         if (canDelete && !(await canDelete())) return true;
         await removeSabnzbdDownloadFolder(item, directories, category, this, others);
-      } else if (canDelete && !(await canDelete())) return true;
+      } else if (canDelete) return false;
       return removeHistory();
     });
     folderCleanup = cleanup.catch(() => {});
