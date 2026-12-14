@@ -41,10 +41,12 @@ export async function rememberImport(directory: string, file: string) {
   await fs.writeFile(path.join(directory, `.aurral-import-${key}.json`), JSON.stringify(receipt));
 }
 
-export async function hasVerifiedImport(directory: string) {
-  const entries = await fs.readdir(directory).catch(() => []);
-  for (const entry of entries) {
-    if (!/^\.aurral-import-[a-f0-9]{64}\.json$/.test(entry)) continue;
+export async function canRemoveCompletedDownload(directory: string, rejected: boolean) {
+  const entries = await fs.readdir(directory).catch(() => null);
+  if (!entries) return false;
+  const receipts = entries.filter((entry) => /^\.aurral-import-[a-f0-9]{64}\.json$/.test(entry));
+  if (receipts.length === 0) return rejected;
+  for (const entry of receipts) {
     try {
       const saved = v.parse(
         receiptSchema,

@@ -522,7 +522,7 @@ function nzbSource(id: NzbSourceId) {
       );
       return new Map(named.flat());
     },
-    cleanupAfterImport(pendingId) {
+    cleanupCompleted(pendingId) {
       if (!pendingId.startsWith("sabnzbd:")) return undefined;
       return async (canDelete) => {
         const { client, nzbId } = pendingDownload(pendingId);
@@ -535,13 +535,13 @@ function nzbSource(id: NzbSourceId) {
               canDelete,
             }))
           ) {
-            throw new Error("SABnzbd did not confirm removal of the imported download");
+            throw new Error("SABnzbd did not confirm removal of the completed download");
           }
         }
       };
     },
-    // Cancelling SABnzbd's queue entry leaves completed downloads in history
-    // for recovery if Aurral never verified an import.
+    // Cancellation without a verified import or an explicit rejection keeps
+    // completed SABnzbd downloads available for recovery.
     // Removal counts only once the client confirms it or no longer lists it.
     async discard(pendingId) {
       const { client, nzbId } = pendingDownload(pendingId);

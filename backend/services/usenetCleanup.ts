@@ -230,15 +230,11 @@ function assertSafeAncestryMatch({
   below,
   download,
   jobName,
-  otherStorages,
-  toLocal,
   clientName,
 }: {
   below: string[];
   download: string;
   jobName: string;
-  otherStorages: string[];
-  toLocal: (value: unknown) => string | null;
   clientName: string;
 }) {
   if (!below.length) return;
@@ -251,24 +247,15 @@ function assertSafeAncestryMatch({
       `${clientName} download folder is not inside ${clientName}'s completed folders`,
     );
   }
-  const holdsAnother = otherStorages.some((other) => {
-    const local = toLocal(other);
-    return local !== null && (local === download || isPathInsideRoot(local, download));
-  });
-  if (holdsAnother) {
-    throw new Error(`${clientName} download folder holds another download`);
-  }
 }
 
 async function removeReportedStorage(
   target: string,
   below: string[],
   client: { key: string; name: string },
-  shared: boolean,
 ) {
   const entry = await fs.lstat(target);
   if (client.key === "sabnzbd" && entry.isFile() && below.length === 0) {
-    if (shared) throw new Error(`${client.name} download file is shared with another download`);
     await fs.unlink(target);
     return;
   }
@@ -307,8 +294,6 @@ export async function removeSabnzbdDownloadFolder(
     below,
     download,
     jobName: String(historyItem?.name || "").trim(),
-    otherStorages,
-    toLocal,
     clientName: client.name,
   });
   if (parents.includes(realTarget)) {
@@ -317,6 +302,18 @@ export async function removeSabnzbdDownloadFolder(
     );
   }
   assertNotOverlappingLibraries(realTarget, await resolveLibraryRealpaths(), client.name);
-  const shared = otherStorages.some((other) => [target, realTarget].includes(toLocal(other) ?? ""));
-  await removeReportedStorage(realTarget, below, client, shared);
+  const overlaps = otherStorages.some((other) => {
+    const local = toLocal(other);
+    return (
+      local !== null &&
+      [download, realTarget].some(
+        (folder) =>
+          local === folder || isPathInsideRoot(local, folder) || isPathInsideRoot(folder, local),
+      )
+    );
+  });
+  if (overlaps) {
+    throw new Error(`${client.name} download folder holds another download`);
+  }
+  await removeReportedStorage(realTarget, below, client);
 }

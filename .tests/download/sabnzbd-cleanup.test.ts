@@ -279,6 +279,69 @@ const serveHistory = (
   return { client, listed: () => slots.length > 0 };
 };
 
+test("guarded SABnzbd cleanup keeps storage still referenced by another download", async () => {
+  const storage = path.join(root, "aurral", "shared-release");
+  await fs.mkdir(storage, { recursive: true });
+  const file = path.join(storage, "track.flac");
+  await fs.writeFile(file, "audio");
+  const job = {
+    nzo_id: "job",
+    status: "Completed",
+    category: "aurral",
+    storage,
+    path: path.join(root, "incomplete", "release"),
+  };
+  const { client } = serveHistory(
+    "sabnzbd",
+    job,
+    [{ name: "aurral", dir: "aurral" }],
+    [{ nzo_id: "other", storage }],
+  );
+
+  assert.equal(
+    await client.deleteHistoryItem("job", {
+      deleteFiles: true,
+      historyItem: job,
+      canDelete: async () => true,
+    }),
+    false,
+  );
+  assert.equal(await exists(file), true);
+  assert.equal((await client.getHistoryItem("job"))?.nzo_id, "job");
+});
+
+test("guarded SABnzbd cleanup keeps a release that contains another job's storage", async () => {
+  const storage = path.join(root, "aurral", "shared-release");
+  const other = path.join(storage, "another-job");
+  await fs.mkdir(other, { recursive: true });
+  const file = path.join(other, "track.flac");
+  await fs.writeFile(file, "audio");
+  const job = {
+    nzo_id: "job",
+    status: "Completed",
+    category: "aurral",
+    storage,
+    path: path.join(root, "incomplete", "release"),
+  };
+  const { client } = serveHistory(
+    "sabnzbd",
+    job,
+    [{ name: "aurral", dir: "aurral" }],
+    [{ nzo_id: "other", storage: other }],
+  );
+
+  await assert.rejects(
+    client.deleteHistoryItem("job", {
+      deleteFiles: true,
+      historyItem: job,
+      canDelete: async () => true,
+    }),
+    /holds another download/,
+  );
+  assert.equal(await exists(file), true);
+  assert.equal((await client.getHistoryItem("job"))?.nzo_id, "job");
+});
+
 test.each([
   { name: "in the temporary folder", storage: "incomplete/release" },
   { name: "in the completed folder", storage: "aurral/_FAILED_release" },
