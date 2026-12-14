@@ -2144,6 +2144,14 @@ const separateExplicitRejections: Migration = (db) => {
   if (!hasColumn)
     db.exec("ALTER TABLE rejected_download_sources ADD COLUMN explicit INTEGER NOT NULL DEFAULT 0");
 };
+const cacheOfflineMediaDigests: Migration = (db) =>
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS offline_media_digests (
+      path TEXT PRIMARY KEY NOT NULL,
+      fingerprint TEXT NOT NULL,
+      digest TEXT NOT NULL
+    );
+  `);
 
 const markSongsSavedToAlbums: Migration = (db) => {
   const hasColumn = db
@@ -2410,13 +2418,39 @@ export const migrations: Migration[] = [
   forgetFinishedUpgrades,
   indexLibraryDownloadTargets,
   storeLibraryReadRollups,
+  cacheOfflineMediaDigests,
 ];
 
 export function migrate(db: Database.Database, steps: readonly Migration[] = migrations) {
   const applied = () => Number(db.pragma("user_version", { simple: true }));
   if (applied() >= steps.length) return;
   db.transaction(() => {
-    for (const step of steps.slice(applied())) step(db);
+    const previousVersion = applied();
+    // Migration 59 on the deployed Library Sync fork created its digest
+    // table. Dev's migration 59 still needs to run on those databases.
+    const needsForkMigration =
+      steps === migrations &&
+      previousVersion === 59 &&
+      db
+        .prepare("SELECT 1 FROM sqlite_schema WHERE name = 'offline_media_digests' AND type = 'table'")
+        .get() &&
+      !db
+        .prepare("SELECT 1 FROM pragma_table_info('subsonic_stars') WHERE name = 'catalog_json'")
+        .get();
+    // The deployed fork also used slot 64 for offline digests. Upstream used
+    // it for Smart Repeat, which the following upstream migration requires.
+    const needsSmartRepeatMigration =
+      steps === migrations &&
+      previousVersion === 64 &&
+      db
+        .prepare("SELECT 1 FROM sqlite_schema WHERE name = 'offline_media_digests' AND type = 'table'")
+        .get() &&
+      !db
+        .prepare("SELECT 1 FROM sqlite_schema WHERE name = 'smart_repeat_plans' AND type = 'table'")
+        .get();
+    const start =
+      needsForkMigration || needsSmartRepeatMigration ? previousVersion - 1 : previousVersion;
+    for (const step of steps.slice(start)) step(db);
     db.pragma(`user_version = ${steps.length}`);
   }).immediate();
 }
