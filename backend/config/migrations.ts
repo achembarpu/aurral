@@ -1588,7 +1588,9 @@ export function migrate(db: Database.Database, steps: readonly Migration[] = mig
       steps === migrations &&
       previousVersion === 59 &&
       db
-        .prepare("SELECT 1 FROM sqlite_schema WHERE name = 'offline_media_digests' AND type = 'table'")
+        .prepare(
+          "SELECT 1 FROM sqlite_schema WHERE name = 'offline_media_digests' AND type = 'table'",
+        )
         .get() &&
       !db
         .prepare("SELECT 1 FROM pragma_table_info('subsonic_stars') WHERE name = 'catalog_json'")
