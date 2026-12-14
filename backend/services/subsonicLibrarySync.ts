@@ -24,6 +24,7 @@ type CatalogState = {
   revision: string;
   ready?: Promise<void>;
   snapshot?: Snapshot;
+  previous?: Snapshot;
   failed?: boolean;
 };
 type AddAsset = (kind: "A" | "P", name: string, item: Media | Playlist) => void;
@@ -229,11 +230,13 @@ export function prepareLibrarySyncCatalog(user: User, scope: LibrarySyncScope) {
   const state = catalogs.get(key);
   if (state?.revision === revision) {
     catalogs.delete(key);
-    if (!state.failed) catalogs.set(key, state);
+    // Keep serving verified assets from the prior snapshot if refreshing fails.
+    if (state.failed) state.revision = "";
+    catalogs.set(key, state);
     return state;
   }
   if (building) return null;
-  const next: CatalogState = { revision };
+  const next: CatalogState = { revision, previous: state?.snapshot ?? state?.previous };
   catalogs.delete(key);
   catalogs.set(key, next);
   if (catalogs.size > 4) {
@@ -352,7 +355,12 @@ export async function librarySyncFile(
 ): Promise<Response> {
   const keys = [catalogKey(user, "playlists"), catalogKey(user, "all")];
   const item = /^[a-f0-9]{64}$/.test(digest)
-    ? keys.map((key) => catalogs.get(key)?.snapshot?.assets.get(digest)).find(Boolean)
+    ? keys
+        .map((key) => {
+          const catalog = catalogs.get(key);
+          return catalog?.snapshot?.assets.get(digest) ?? catalog?.previous?.assets.get(digest);
+        })
+        .find(Boolean)
     : undefined;
   if (!item || !assetVisible(item, user)) {
     return new Response(null, { status: 404, headers: cacheHeaders });

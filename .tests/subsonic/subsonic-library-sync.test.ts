@@ -103,6 +103,15 @@ test("offline snapshots share audio across playlists and guard exact resumed byt
   assert.equal(await partial.text(), "567890");
   const playlistURL = url(rows[1]?.[2] ?? "");
   assert.equal(await (await request(playlistURL)).text(), "#EXTM3U\n../Artist/Album/Track.flac\n");
+  assert.ok(
+    await playlist.createSubsonicPlaylist(owner.user, {
+      name: "Wednesday",
+      songIds: [store.subsonicId("song", "test-track")],
+    }),
+  );
+  assert.equal((await request(catalog)).status, 202);
+  assert.equal(await (await request(url(digest))).text(), original.toString());
+  await sync.prepareLibrarySyncCatalog(owner.user, "playlists")?.ready;
   await sync.prepareLibrarySyncCatalog(listener.user, "all")?.ready;
   assert.equal((await request(playlistURL, listener)).status, 404);
   await writeFile(file, "abcdefghij");
