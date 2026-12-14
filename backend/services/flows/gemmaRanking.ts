@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { isRecord } from "../../../lib/isRecord.ts";
 
 const candidateIds = "ABCDEFGHIJKLMNOPQR";
@@ -36,6 +37,32 @@ function musicRankingRequest(direction: string, cards: readonly string[]) {
 
 function compact(value: string) {
   return value.replace(/\s+/gu, " ").trim().slice(0, 120);
+}
+
+async function postRanking(url: string, key: string, body: string) {
+  const signal = AbortSignal.timeout(inferenceTimeoutMs);
+  let backoff = 250;
+  for (;;) {
+    try {
+      return await fetch(url, {
+        method: "POST",
+        headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
+        body,
+        redirect: "error",
+        signal,
+      });
+    } catch (error) {
+      // A refused connection could not have admitted the request.
+      if (
+        !(error instanceof TypeError) ||
+        !isRecord(error.cause) ||
+        error.cause.code !== "ECONNREFUSED"
+      )
+        throw error;
+      await delay(backoff, undefined, { signal });
+      backoff = Math.min(backoff * 2, 1_000);
+    }
+  }
 }
 
 type Candidate = {
@@ -80,13 +107,11 @@ export async function rankFocusTracks<T extends Candidate>(
         .map(compact)
         .join(" | "),
     );
-    const response = await fetch(base + "/v1/chat/completions", {
-      method: "POST",
-      headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
-      body: JSON.stringify(musicRankingRequest(direction, cards)),
-      redirect: "error",
-      signal: AbortSignal.timeout(inferenceTimeoutMs),
-    });
+    const response = await postRanking(
+      base + "/v1/chat/completions",
+      key,
+      JSON.stringify(musicRankingRequest(direction, cards)),
+    );
     if (!response.ok) return tracks;
     const letters = readRanking(await response.json(), slate.length);
     if (!letters) return tracks;
