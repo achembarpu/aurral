@@ -181,6 +181,7 @@ async function buildSnapshot(
   const assets = new Map<string, Media | Playlist>();
   const names = new Set<string>();
   const byFile = new Map<string, string>();
+  const byDigest = new Map<string, string>();
   const { wanted, playlists } = syncSelection(user, scope, listed);
   const rows: { key: Buffer; digest: string; size: number }[] = [];
   const add: AddAsset = (kind, name, item) => {
@@ -193,9 +194,13 @@ async function buildSnapshot(
     if (!relative) continue;
     const item = await mediaWithDigest(file, realRoots);
     if (!item) continue;
-    const name = reserveName(relative, names);
+    const stored = byDigest.get(item.digest);
+    const name = stored ?? reserveName(relative, names);
     byFile.set(file, name);
-    add("A", name, item);
+    if (!stored) {
+      byDigest.set(item.digest, name);
+      add("A", name, item);
+    }
   }
   addPlaylistAssets(playlists, byFile, names, add);
   if (wanted.size && !byFile.size) throw new Error("Indexed offline files are unavailable");

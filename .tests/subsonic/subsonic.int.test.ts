@@ -238,6 +238,7 @@ test("exposes getOpenSubsonicExtensions without authentication", async () => {
     { name: "songLyrics", versions: [1] },
     { name: "transcodeOffset", versions: [1] },
     { name: "indexBasedQueue", versions: [1] },
+    { name: "librarySync", versions: [1] },
   ]);
 
   const anonymousXml = await fetch(
