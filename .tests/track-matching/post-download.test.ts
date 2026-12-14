@@ -973,6 +973,61 @@ test("a YouTube Music song can use the recording's known length on its tagged al
   }
 });
 
+test("tagged Usenet audio can use corroborated official durations when the requested length is an outlier", async () => {
+  const placement = (group: string, title: string) => ({
+    releaseMbid: `release-${group}`,
+    releaseGroupMbid: group,
+    releaseTitle: title,
+    releaseGroupTitle: title,
+    status: "Official",
+    releaseDate: null,
+    firstReleaseDate: null,
+    secondaryTypes: [],
+    tracks: [{ id: "track", trackNumber: 2, discNumber: 1, durationMs: 177000 }],
+  });
+  const recordings = vi.mocked(getRecordingReleases);
+  const validate = (album: string, group?: string) =>
+    validateDownloadedTrackFile({
+      request: {
+        artistName: "Pink Floyd",
+        trackName: "Double O Bo",
+        albumName: "1965: Their First Recordings",
+        durationMs: 205000,
+        recordingMbid: "5f249203-10fb-49c8-814b-d99c08614e74",
+      },
+      filePath: "/staging/02 Double O Bo.flac",
+      source: "usenet",
+      options: {
+        strict: true,
+        parseFile: stubParseFile(
+          stubParsed(
+            { title: "Double O Bo", artist: "Pink Floyd", album, mbReleaseGroupId: group },
+            176.813,
+          ),
+        ),
+      },
+    });
+
+  const box = placement("box", "The Early Years: 1965–1972");
+  const volume = placement("volume", "Cambridge St/ation");
+  try {
+    recordings.mockResolvedValue({ complete: true, placements: [box, volume] });
+    const result = await validate("The Early Years 1965-1972");
+    assert.equal(result.decision, POST_DOWNLOAD_DECISIONS.VERIFIED, result.reason ?? "");
+    assert.equal(result.native?.durationGapMs, 187);
+    assert.equal((await validate("Unrelated pressing")).valid, false);
+    assert.equal((await validate("The Early Years 1965-1972", "another-group")).valid, false);
+
+    recordings.mockResolvedValue({
+      complete: true,
+      placements: [box, { ...box, releaseMbid: "other" }],
+    });
+    assert.equal((await validate("The Early Years 1965-1972")).valid, false);
+  } finally {
+    recordings.mockReset();
+  }
+});
+
 test("albumless YouTube audio can use corroborated official durations for the same recording", async () => {
   const recordingMbid = "dffc0f9f-ba8a-477b-b684-c766eb3c0759";
   const trackName = "Great Expectation";
@@ -984,6 +1039,7 @@ test("albumless YouTube audio can use corroborated official durations for the sa
     status: "Official",
     releaseDate: null,
     firstReleaseDate: null,
+    secondaryTypes: [],
     tracks: [{ id: "track", trackNumber: 1, discNumber: 1, durationMs: 173000 }],
   });
   const recordings = vi.mocked(getRecordingReleases);
@@ -1063,6 +1119,7 @@ test("missing runtimes can use two official placements of the requested recordin
     status,
     releaseDate: null,
     firstReleaseDate: null,
+    secondaryTypes: [],
     tracks: [{ id: "track", trackNumber: 1, discNumber: 1, durationMs }],
   });
   const album = vi.mocked(getAlbumByMbid);

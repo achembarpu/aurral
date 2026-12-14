@@ -54,7 +54,11 @@ import {
 } from "./youtubeEvidence.ts";
 import { checkVariantCompatibility, prepareVariantRequest } from "./semanticPolicy.ts";
 import { scoreTextMatch } from "../providers/metadataRanking.ts";
-import { getAlbumByMbid, getRecordingReleases } from "../providers/metadataProvider.ts";
+import {
+  getAlbumByMbid,
+  getRecordingReleases,
+  type RecordingReleasePlacement,
+} from "../providers/metadataProvider.ts";
 import { validateParsedQuality } from "../qualityProfile.ts";
 import {
   checkAudioIntegrity,
@@ -830,15 +834,33 @@ async function youtubeAlbumDurations(params: IdentityParams, durationGapMs: numb
     .filter((duration): duration is number => duration != null && duration > 0);
 }
 
+type TaggedCatalogueRelease = { title: string; releaseId?: string; groupId?: string };
+
+function catalogueReleaseMatchesTags(
+  placement: RecordingReleasePlacement,
+  tags: TaggedCatalogueRelease | undefined,
+) {
+  if (!tags) return true;
+  return (
+    (!tags.releaseId || placement.releaseMbid.toLowerCase() === tags.releaseId) &&
+    (!tags.groupId || placement.releaseGroupMbid.toLowerCase() === tags.groupId) &&
+    [placement.releaseTitle, placement.releaseGroupTitle].some(
+      (title) => titleMatchText(title) === tags.title,
+    )
+  );
+}
+
 async function corroboratedRecordingDurations(
   recordingMbid: string,
   actualMs: number,
   request: ReturnType<typeof normalizeValidationRequest>,
+  taggedRelease?: TaggedCatalogueRelease,
 ) {
   const lookup = await getRecordingReleases(recordingMbid).catch(() => null);
   const expectedVersion = prepareVariantRequest(request);
   const checkedLabels = new Map<string, string[][] | null>();
   const lengthsByGroup = new Map<string, number>();
+  let taggedReleaseAgrees = !taggedRelease;
   for (const placement of lookup?.placements ?? []) {
     if (placement.status !== "Official") continue;
     const releaseLabels = { album: [placement.releaseTitle, placement.releaseGroupTitle] };
@@ -851,10 +873,11 @@ async function corroboratedRecordingDurations(
       const length = track.durationMs;
       if (length && Math.abs(length - actualMs) <= MATCH_POLICY.selectedDurationGapMs) {
         lengthsByGroup.set(placement.releaseGroupMbid, length);
+        taggedReleaseAgrees ||= catalogueReleaseMatchesTags(placement, taggedRelease);
       }
     }
   }
-  return lengthsByGroup.size >= 2 ? [...lengthsByGroup.values()] : [];
+  return taggedReleaseAgrees && lengthsByGroup.size >= 2 ? [...lengthsByGroup.values()] : [];
 }
 
 async function requestedReleaseTrack(
@@ -962,6 +985,29 @@ function unlabelledCatalogueDurations(
   return corroboratedRecordingDurations(recordingMbid, actualMs, trackRequest);
 }
 
+function usenetCatalogueDurations(params: IdentityParams, actualMs: number) {
+  const { actual, parsed, source, trackRequest } = params;
+  const recordingMbid = readRecordingMbid(trackRequest.recordingMbid);
+  const title = titleMatchText(parsed.common.album);
+  if (
+    source !== "usenet" ||
+    !title ||
+    !recordingMbid ||
+    titleMatchText(parsed.common.title) !== titleMatchText(trackRequest.trackName) ||
+    bestArtistSimilarity(
+      [trackRequest.artistName, ...trackRequest.artistAliases],
+      [parsed.common.artist || "", ...(parsed.common.artists ?? [])],
+    ) !== 1
+  ) {
+    return [];
+  }
+  return corroboratedRecordingDurations(recordingMbid, actualMs, trackRequest, {
+    title,
+    releaseId: actual.releaseMbid?.toLowerCase(),
+    groupId: parsed.common.mbReleaseGroupId?.toLowerCase(),
+  });
+}
+
 async function alternativeReferenceDurations(
   params: IdentityParams,
   initial: ReturnType<typeof evaluateDownloadedRecordingIdentity>,
@@ -980,6 +1026,8 @@ async function alternativeReferenceDurations(
       if (lengths.length) return lengths;
     }
   }
+  const usenetLengths = await usenetCatalogueDurations(params, actualDurationMs);
+  if (usenetLengths.length) return usenetLengths;
   const alternates = await youtubeAlbumDurations(
     params,
     initial.verification.durationGapMs ?? Infinity,
