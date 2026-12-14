@@ -3,6 +3,7 @@ import { isRecord } from "../../../lib/isRecord.ts";
 
 const candidateIds = "ABCDEFGHIJKLMNOPQR";
 const selectionSize = 5;
+const inferenceTimeoutMs = 30_000;
 const model = "gemma-4-e2b-it";
 const prefix =
   "Choose five tracks for a coherent next play. Favor the seed artist or a strong sound match, " +
@@ -95,7 +96,7 @@ export async function rankFocusTracks<T extends Candidate>(
         headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
         body: JSON.stringify(payload),
         redirect: "error",
-        signal: AbortSignal.timeout(2500),
+        signal: AbortSignal.timeout(inferenceTimeoutMs),
       });
     registerPrefix(base, send);
 
