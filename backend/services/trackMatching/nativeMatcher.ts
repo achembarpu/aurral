@@ -403,7 +403,7 @@ type PreparedTitleVariant = {
 function toPreparedTitleVariant(raw: string | null | undefined): PreparedTitleVariant | null {
   const stripped = stripMatchTitleNoise(raw);
   const core = normalizeMatchText(stripped);
-  const key = exactTitleText(stripped);
+  const key = normalizeNumberedPart(exactTitleText(stripped));
   if (!key) return null;
   const mixed = isMixedScript(stripped);
   const renditions = mixed
@@ -1045,13 +1045,17 @@ export function verifyDownloadedRecording(
   return { decision, ...result, policyVersion: policy.version };
 }
 
+function normalizeNumberedPart(key: string) {
+  return key.replace(/ pt (\d+)$/u, " part $1");
+}
+
 function numberedPart(key: string) {
   return /^(.+) part (\d+)$/u.exec(key);
 }
 
 // The comparable core of a title, without versions, guests, and promotion.
 export function titleKey(title: string | null | undefined) {
-  return titleMatchText(coreMatchTitle(title)).replace(/ pt (\d+)$/u, " part $1");
+  return normalizeNumberedPart(titleMatchText(coreMatchTitle(title)));
 }
 
 export function titleSimilarity(

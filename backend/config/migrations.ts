@@ -2445,7 +2445,9 @@ export function migrate(db: Database.Database, steps: readonly Migration[] = mig
       steps === migrations &&
       previousVersion === 64 &&
       db
-        .prepare("SELECT 1 FROM sqlite_schema WHERE name = 'offline_media_digests' AND type = 'table'")
+        .prepare(
+          "SELECT 1 FROM sqlite_schema WHERE name = 'offline_media_digests' AND type = 'table'",
+        )
         .get() &&
       !db
         .prepare("SELECT 1 FROM sqlite_schema WHERE name = 'smart_repeat_plans' AND type = 'table'")

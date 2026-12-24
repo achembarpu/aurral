@@ -35,11 +35,11 @@ test("each migration runs once, in order, and a later release runs only its new 
   assert.equal(version(db), 3);
 });
 
-test("upgrades the deployed Library Sync schema without skipping dev migration 59", () => {
+test.each([59, 64])("upgrades the deployed Library Sync schema at migration %i", (forkVersion) => {
   const db = new Database(":memory:");
   try {
     db.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
-    migrate(db, migrations.slice(0, 58));
+    migrate(db, migrations.slice(0, forkVersion - 1));
     db.exec(`
       CREATE TABLE offline_media_digests (
         path TEXT PRIMARY KEY NOT NULL,
@@ -47,7 +47,7 @@ test("upgrades the deployed Library Sync schema without skipping dev migration 5
         digest TEXT NOT NULL
       );
       INSERT INTO offline_media_digests VALUES ('song.flac', 'fingerprint', 'digest');
-      PRAGMA user_version = 59;
+      PRAGMA user_version = ${forkVersion};
     `);
 
     migrate(db);
@@ -59,6 +59,7 @@ test("upgrades the deployed Library Sync schema without skipping dev migration 5
         .prepare("SELECT 1 FROM pragma_table_info('subsonic_stars') WHERE name = 'catalog_json'")
         .get(),
     );
+    assert.ok(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'smart_repeat_plans'").get());
     assert.deepEqual(db.prepare("SELECT * FROM offline_media_digests").all(), [
       { path: "song.flac", fingerprint: "fingerprint", digest: "digest" },
     ]);

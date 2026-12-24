@@ -14,7 +14,6 @@ import {
 import { brainzmashGroup, serveGroups } from "../helpers/releaseFixture.ts";
 import { OTHER_VERSION_LABELS, SAME_VERSION_LABELS } from "../track-matching/version-labels.ts";
 import { requireFixture } from "../playlists/fixtures.ts";
-import { http } from "../../lib/http.ts";
 
 const [
   isolatedState,

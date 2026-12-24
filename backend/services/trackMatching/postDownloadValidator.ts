@@ -1113,7 +1113,10 @@ async function alternativeReferenceDurations(
   return unlabelledCatalogueDurations(params, actualDurationMs, initial.verification.durationGapMs);
 }
 
-async function evaluateWithExtraEvidence(params: IdentityParams, readIntegrity: () => Promise<AudioIntegrity>) {
+async function evaluateWithExtraEvidence(
+  params: IdentityParams,
+  readIntegrity: () => Promise<AudioIntegrity>,
+) {
   const initial = evaluateDownloadedRecordingIdentity(params);
   if (!hasOnlyPressingDurationMismatch(initial)) return verifyWithMissingReference(params, initial);
   const { trackRequest, actual } = params;
@@ -1175,20 +1178,25 @@ async function loadParsedMetadata(
   }
 }
 
-function evaluateAutomaticIdentity(params: {
-  manualSelection: boolean;
-  parsed: IAudioMetadata;
-  actual: ReturnType<typeof buildActualFileCandidate>;
-  trackRequest: ReturnType<typeof normalizeValidationRequest>;
-  source: string | undefined;
-  options: ValidationOptions;
-  strict: boolean;
-}, readIntegrity: () => Promise<AudioIntegrity>) {
-  if (params.manualSelection) return null;
-  return evaluateWithExtraEvidence({
-    ...params,
-    isrcRecordingMbid: params.options.isrcRecordingMbid ?? null,
-  }, readIntegrity);
+async function evaluateIdentityAndIntegrity(
+  params: IdentityParams,
+  filePath: string,
+  parseFn: typeof parseFile,
+  manualSelection: boolean,
+) {
+  let integrityPromise: Promise<AudioIntegrity> | undefined;
+  const readIntegrity = () =>
+    (integrityPromise ??= audioIntegrityOf(
+      filePath,
+      parseFn,
+      params.actual.durationMs,
+      params.options.albumImport !== true,
+    ));
+
+  const identity = manualSelection ? null : await evaluateWithExtraEvidence(params, readIntegrity);
+  const integrity =
+    identity?.decision === POST_DOWNLOAD_DECISIONS.CONFLICTED ? null : await readIntegrity();
+  return { identity, corruptionReason: integrity?.status === "corrupt" ? integrity.reason : null };
 }
 
 export async function validateDownloadedTrackFile({
@@ -1226,7 +1234,7 @@ export async function validateDownloadedTrackFile({
     filePath,
     source,
     candidate,
-    options.sourceMetadata ?? null,
+    options.sourceMetadata,
   );
   const actualDurationMs = actual.durationMs;
   const kbps = await checkImplausibleDownloadedBitrate(
@@ -1270,29 +1278,26 @@ export async function validateDownloadedTrackFile({
 
   // The caller resolves a folder's ISRCs once and passes each file's recording
   // here. A file without a resolved ISRC validates exactly as before.
-  let integrityPromise: Promise<AudioIntegrity> | undefined;
-  const readIntegrity = () =>
-    (integrityPromise ??= audioIntegrityOf(filePath, parseFn, actualDurationMs, options.albumImport !== true));
-  const identity = await evaluateAutomaticIdentity({
+  const { identity, corruptionReason } = await evaluateIdentityAndIntegrity(
+    {
+      parsed,
+      actual,
+      trackRequest,
+      source,
+      options,
+      strict,
+      isrcRecordingMbid: options.isrcRecordingMbid ?? null,
+    },
+    filePath,
+    parseFn,
     manualSelection,
-    parsed,
-    actual,
-    trackRequest,
-    source,
-    options,
-    strict,
-  }, readIntegrity);
-
-  const integrity =
-    identity?.decision === POST_DOWNLOAD_DECISIONS.CONFLICTED
-      ? null
-      : await readIntegrity();
-  if (integrity?.status === "corrupt") {
+  );
+  if (corruptionReason !== null) {
     return {
       decision: POST_DOWNLOAD_DECISIONS.FAILED,
       valid: false,
       blocked: false,
-      reason: `downloaded file does not decode cleanly: ${integrity.reason}`,
+      reason: `downloaded file does not decode cleanly: ${corruptionReason}`,
       filePath,
       quality: quality.quality,
       actual: { tags: actual, durationMs: actualDurationMs },
