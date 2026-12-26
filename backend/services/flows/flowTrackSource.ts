@@ -29,7 +29,7 @@ import {
   iterateLibraryArtistProjection,
 } from "../libraryQueryService.ts";
 import { getRecentListeningArtists } from "./flowTemplates.ts";
-import { rankFocusTracks } from "./gemmaRanking.ts";
+import { rankFocusTracks } from "./focusRanking.ts";
 import BoundedMap from "../boundedMap.ts";
 import type { NormalizedTrack } from "../providers/metadataMappers.ts";
 import type { getRecentMissingReleases } from "../discovery/recentReleases.ts";
