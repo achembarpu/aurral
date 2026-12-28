@@ -1168,7 +1168,7 @@ async function importFile(step: Step, filePath: string, quality: Validation["qua
 
 type Validation = Awaited<ReturnType<typeof validateDownloadedTrackFile>>;
 
-function validateFile({ payload, source, candidate, track }: Step, filePath: string) {
+function validateFile({ payload, source, candidate, track, job }: Step, filePath: string) {
   return validateDownloadedTrackFile({
     request: track,
     candidate: candidate?.candidate ?? candidate,
@@ -1179,6 +1179,7 @@ function validateFile({ payload, source, candidate, track }: Step, filePath: str
       manualSelection: payload.manualSelection === true,
       isrcRecordingMbid: payload.isrcRecordingMbid ?? null,
       sourceMetadata: payload.sourceMetadata ?? null,
+      loadPressingRelease: () => attemptRelease(payload, job),
     },
   });
 }
