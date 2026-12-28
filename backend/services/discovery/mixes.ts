@@ -515,6 +515,53 @@ function personalMixes(
   return { personal, soundSeeds: listening.soundSeeds };
 }
 
+const historyMixIds = { onRepeat: "on-repeat", rewind: "rewind", rediscover: "rediscover" };
+const historyMixIdSet = new Set(Object.values(historyMixIds));
+
+function buildHistoryMixes(plays: TrackPlays[], now: number): Mix[] {
+  const candidates = [
+    ...plays.filter((play) => play.recent >= 2),
+    ...plays.filter((play) => play.rewind >= 2 && play.recent === 0),
+    ...plays.filter((play) => play.total >= 3 && play.lastPlayedAt < now - REWIND_MS),
+  ];
+  const resolved = resolvePlays([...new Set(candidates)]);
+  return [
+    {
+      id: historyMixIds.onRepeat,
+      name: "On Repeat",
+      description: "What you've played most this month",
+      trackIds: ranked(
+        plays,
+        resolved,
+        (play) => play.recent >= 2,
+        (play) => play.recent,
+      ),
+    },
+    {
+      id: historyMixIds.rewind,
+      name: "Rewind",
+      description: "Songs you played a lot this year and haven't lately",
+      trackIds: ranked(
+        plays,
+        resolved,
+        (play) => play.rewind >= 2 && play.recent === 0,
+        (play) => play.rewind,
+      ),
+    },
+    {
+      id: historyMixIds.rediscover,
+      name: "Rediscover",
+      description: "Old favorites you haven't played in over a year",
+      trackIds: ranked(
+        plays,
+        resolved,
+        (play) => play.total >= 3 && play.lastPlayedAt < now - REWIND_MS,
+        (play) => play.total,
+      ),
+    },
+  ];
+}
+
 async function buildMixes(userId: number, now: number, clock: ReturnType<typeof listeningClock>) {
   const random = mixRandom(userId, now);
   const plays = trackPlays(userId, now);
@@ -570,47 +617,7 @@ async function buildMixes(userId: number, now: number, clock: ReturnType<typeof 
   mixes.push(...radios);
   await yieldToEventLoop();
 
-  const candidates = [
-    ...plays.filter((play) => play.recent >= 2),
-    ...plays.filter((play) => play.rewind >= 2 && play.recent === 0),
-    ...plays.filter((play) => play.total >= 3 && play.lastPlayedAt < now - REWIND_MS),
-  ];
-  const resolved = resolvePlays([...new Set(candidates)]);
-  mixes.push(
-    {
-      id: "on-repeat",
-      name: "On Repeat",
-      description: "What you've played most this month",
-      trackIds: ranked(
-        plays,
-        resolved,
-        (play) => play.recent >= 2,
-        (play) => play.recent,
-      ),
-    },
-    {
-      id: "rewind",
-      name: "Rewind",
-      description: "Songs you played a lot this year and haven't lately",
-      trackIds: ranked(
-        plays,
-        resolved,
-        (play) => play.rewind >= 2 && play.recent === 0,
-        (play) => play.rewind,
-      ),
-    },
-    {
-      id: "rediscover",
-      name: "Rediscover",
-      description: "Old favorites you haven't played in over a year",
-      trackIds: ranked(
-        plays,
-        resolved,
-        (play) => play.total >= 3 && play.lastPlayedAt < now - REWIND_MS,
-        (play) => play.total,
-      ),
-    },
-  );
+  mixes.push(...buildHistoryMixes(plays, now));
 
   await yieldToEventLoop();
   const topIds = artists.map((artist) => artist.id);
@@ -1065,7 +1072,7 @@ function resolveTimeZone(zone: string | undefined, prior: CachedMixes | undefine
   return zone ?? prior?.timeZone ?? serverTimeZone();
 }
 
-function getOwnMixes(userId: number, now: number, zone?: string) {
+function getOwnMixes(userId: number, now: number, zone?: string, historyOnly?: boolean) {
   const day = Math.floor(now / DAY_MS);
   const prior = cache.get(userId);
   const timeZone = resolveTimeZone(zone, prior);
@@ -1080,6 +1087,13 @@ function getOwnMixes(userId: number, now: number, zone?: string) {
   if (cached && cached.lastPlayId === lastPlayId) {
     cached.expiresAt = now + CACHE_TTL_MS;
     return cached.mixes;
+  }
+  if (historyOnly) {
+    // History mixes need no radio, artist metadata, or decade catalogue reads.
+    const mixes = buildHistoryMixes(trackPlays(userId, now), now)
+      .filter((mix) => mix.trackIds.length >= MIN_MIX_TRACKS)
+      .map((mix) => ({ ...mix, updatedAt: now }));
+    return Promise.resolve({ mixes, soundSeeds: [] });
   }
   const mixes = buildMixes(userId, now, clock).then((built) => ({
     ...built,
@@ -1122,7 +1136,9 @@ export async function getUserMix(userId: number, id: string, now = Date.now()) {
     if (!person) return null;
     return getPersonMix(userId, person, prefix === LISTENS_MIX_PREFIX ? "listens" : "blend", now);
   }
-  const current = (await getOwnMixes(userId, now)).mixes.find((mix) => mix.id === id);
+  const current = (await getOwnMixes(userId, now, undefined, historyMixIdSet.has(id))).mixes.find(
+    (mix) => mix.id === id,
+  );
   return current ?? savedGenreMix(userId, id, now);
 }
 

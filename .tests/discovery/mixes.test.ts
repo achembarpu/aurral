@@ -141,8 +141,14 @@ test("listening mixes rank Library tracks by when and how often they were played
   daft.tracks.forEach((track) => play(String(track.id), track.title, "Daft", 4, 400));
   play("history:gone", "Not In Library", "Boards", 20, 2);
 
+  const historyIds = ["on-repeat", "rewind", "rediscover"];
+  const details = await Promise.all(historyIds.map((id) => getUserMix(userId, id, NOW)));
   const mixes = await getUserMixes(userId, NOW);
   const byId = new Map(mixes.map((mix) => [mix.id, mix]));
+  assert.deepEqual(
+    details,
+    historyIds.map((id) => byId.get(id)),
+  );
 
   assert.deepEqual(
     byId.get("on-repeat")?.trackIds,
