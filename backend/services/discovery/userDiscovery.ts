@@ -6,6 +6,7 @@ import {
 } from "../providers/metadataProvider.ts";
 import { similarScoreToMatch } from "../providers/metadataMappers.ts";
 import { dbOps } from "../../db/helpers/index.ts";
+import type { DiscoveryBasedOn, DiscoveryRefreshSource } from "../../db/helpers/discovery.ts";
 import { MUSIC_DATA_SOURCE } from "../musicDataSource/index.ts";
 import { DISCOVERY_REFRESH_MS, getDiscoveryMode } from "./helpers.ts";
 import { getDiscoveryFeedback, type DiscoveryFeedbackEntry } from "./feedback.ts";
@@ -78,10 +79,7 @@ const getServedRecommendations = ({
   return recommendations;
 };
 
-const ensureUserRefresh = (
-  userId: number | null,
-  userCache: ReturnType<typeof getDiscoveryCache>,
-) => {
+const ensureUserRefresh = (userId: number | null, userCache: DiscoveryRefreshSource) => {
   const refreshState = getDiscoveryRefreshState(userCache.metadata);
   if (refreshState.pending || refreshState.running) return;
   const lastUpdatedMs = Date.parse(userCache.lastUpdated || "") || 0;
@@ -156,12 +154,21 @@ export function getDiscoveryStatus(userId: number | null) {
   };
 }
 
+const visibleSeeds = (seeds: DiscoveryBasedOn[] = []) =>
+  seeds.filter((seed) => seed.source !== STARTER_SEED_SOURCE);
+
+export function getUserDiscoverySeeds(userId: number) {
+  const source = dbOps.getDiscoverySeedSource(getUserDiscoveryNamespace(userId));
+  ensureUserRefresh(userId, source);
+  return visibleSeeds(source.lastUpdated ? source.basedOn : getDiscoveryCache().basedOn);
+}
+
 function buildUserDiscoveryMetadata(
   source: Partial<ReturnType<typeof getDiscoveryCache>>,
   blockedTags: Set<string>,
 ) {
   return {
-    basedOn: (source.basedOn || []).filter((seed) => seed.source !== STARTER_SEED_SOURCE),
+    basedOn: visibleSeeds(source.basedOn),
     topTags: withoutBlockedTags(source.topTags || [], blockedTags),
     topGenres: withoutBlockedTags(source.topGenres || [], blockedTags),
     lastUpdated: source.lastUpdated || null,

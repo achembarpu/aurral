@@ -60,7 +60,7 @@ export const requestUserDiscoveryRefresh = (
   if (userId == null || userId <= 0) {
     return { enqueued: false, reason: "not_configured" };
   }
-  const { metadata } = dbOps.getDiscoveryCache(getUserDiscoveryNamespace(userId));
+  const { metadata } = dbOps.getDiscoveryRefreshSource(getUserDiscoveryNamespace(userId));
   if (getDiscoveryRefreshState(metadata).pending) {
     return { enqueued: false, reason: "queued" };
   }
