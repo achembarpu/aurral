@@ -2,16 +2,15 @@ import {
   DISCOVER_PLAYLIST_PRESETS,
   LISTENING_HISTORY_PRESET_ID,
 } from "../../config/discoverPlaylistPresets.ts";
-import { getUserDiscovery } from "../discovery/userDiscovery.ts";
+import { getUserDiscoverySeeds } from "../discovery/userDiscovery.ts";
 import { browseCoverKey, type BrowseCover } from "../discovery/browseCovers.ts";
 import { playlistCoverColorFor } from "../playlistCoverTemplates.ts";
 import type { RequestUser } from "../../middleware/requestUser.ts";
 
 export const getRecentListeningArtists = (userId: number) => {
-  const { body } = getUserDiscovery(userId, 0, 0);
   const seen = new Set<string>();
   const artists: string[] = [];
-  for (const entry of body.basedOn) {
+  for (const entry of getUserDiscoverySeeds(userId)) {
     const source = String(entry.source || "")
       .trim()
       .toLowerCase();

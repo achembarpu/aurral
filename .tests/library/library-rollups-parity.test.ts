@@ -1007,7 +1007,8 @@ test("syncedRevision is read inside the transaction so a commit in the post-comm
 test("SIGKILL partway through storeLibraryReadRollups migration or startup rebuild rolls back cleanly and finishes identically", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "aurral-rollup-mig-kill-"));
   const dbPath = path.join(dir, "pre-mig.db");
-  const preSteps = migrations.slice(0, -1);
+  // Migration 95 creates the rollup tables. Later migrations must run only after recovery.
+  const preSteps = migrations.slice(0, 94);
   let db = openTestDb(dbPath, true, preSteps);
   try {
     expect(db.pragma("user_version", { simple: true })).toBe(preSteps.length);
@@ -1024,11 +1025,11 @@ test("SIGKILL partway through storeLibraryReadRollups migration or startup rebui
       const db = new Database(process.argv[1]);
       db.pragma("journal_mode = WAL");
       db.pragma("foreign_keys = ON");
-      const last = migrations[migrations.length - 1];
+      const storeRollups = migrations[${preSteps.length}];
       const interruptedSteps = [
-        ...migrations.slice(0, -1),
+        ...migrations.slice(0, ${preSteps.length}),
         (d) => {
-          last(d);
+          storeRollups(d);
           process.stdout.write("MID_MIGRATION\\n");
           Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000);
         },

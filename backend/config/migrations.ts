@@ -2314,6 +2314,12 @@ const storeLibraryReadRollups: Migration = (db) => {
   `);
 };
 
+// IDs are rowids. The last row for a listener can be an import with an older play date.
+const indexLatestTastePlay: Migration = (db) =>
+  db.exec(
+    "CREATE INDEX IF NOT EXISTS idx_latest_taste_play ON play_events(user_id) WHERE include_in_taste = 1",
+  );
+
 export const migrations: Migration[] = [
   createAurral3Schema,
   indexFinishedDownloadNames,
@@ -2410,6 +2416,7 @@ export const migrations: Migration[] = [
   forgetFinishedUpgrades,
   indexLibraryDownloadTargets,
   storeLibraryReadRollups,
+  indexLatestTastePlay,
 ];
 
 export function migrate(db: Database.Database, steps: readonly Migration[] = migrations) {
