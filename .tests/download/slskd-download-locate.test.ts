@@ -351,6 +351,34 @@ test("commitDownloadedFile copies to a share that refuses chmod", async (t: impo
   ]);
 });
 
+test("commitDownloadedFile waits for a new copy to become visible on a share", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aurral-import-late-"));
+  t.onTestFinished(async () => {
+    vi.restoreAllMocks();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const source = path.join(root, "source.flac");
+  const target = path.join(root, "target.flac");
+  await fs.writeFile(source, "audio");
+  const stat = fs.stat.bind(fs);
+  let probes = 0;
+  vi.spyOn(fs, "stat").mockImplementation(async (file, options) => {
+    if (String(file).includes(".aurral-import-") && ++probes === 1) {
+      throw Object.assign(new Error("not visible yet"), { code: "ENOENT" });
+    }
+    if (String(file).includes(".aurral-import-") && probes === 2) {
+      const stale = await stat(file);
+      stale.size = 0;
+      return stale;
+    }
+    return stat(file, options);
+  });
+  assert.equal(await commitDownloadedFile(source, target, { preserveSource: true }), target);
+  assert.ok(probes >= 3);
+  assert.equal(await fs.readFile(target, "utf8"), "audio");
+  assert.deepEqual((await fs.readdir(root)).sort(), ["source.flac", "target.flac"]);
+});
+
 test("commitDownloadedFile can preserve a shared source for another consumer", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "aurral-import-shared-"));
   const source = path.join(root, "usenet", "Track.flac");
