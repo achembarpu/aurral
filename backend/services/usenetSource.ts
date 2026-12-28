@@ -7,6 +7,7 @@ import { trackSearchArtist } from "./downloadJobs/trackSearchQueries.ts";
 import {
   DownloadFailedError,
   DownloadUnlistedError,
+  DownloadRejectedError,
   DownloadSourceError,
   type AlbumQuery,
   type DownloadSource,
@@ -145,6 +146,12 @@ export async function downloadedAudioFiles(item: HistoryItem, clientKey: string)
 // download, or copies them across disks, and the client lets go of its copy.
 async function handOver(item: HistoryItem, clientKey: string, directory: string) {
   const files = await downloadedAudioFiles(item, clientKey);
+  // Missing mounts and bad path mappings also give an empty handover.
+  if (!files.length && clientKey === "sabnzbd" && item.storage) {
+    const storage = resolveLocalPath(item.storage, getPathMappings(clientKey));
+    if (await fs.stat(storage).catch(missingDownloadPath))
+      throw new DownloadRejectedError("Usenet download completed without audio files");
+  }
   for (const { file, name } of files) {
     const target = path.join(directory, name);
     await fs.mkdir(path.dirname(target), { recursive: true });

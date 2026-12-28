@@ -14,7 +14,7 @@ import {
 import { test, afterAll, afterEach, vi, type TestContext } from "vite-plus/test";
 import assert from "node:assert/strict";
 import { basename, dirname, join } from "node:path";
-import { cp, mkdir, readdir, rm, stat, utimes } from "node:fs/promises";
+import { cp, mkdir, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { parseFile } from "music-metadata";
 import {
   setupIsolatedBackend,
@@ -346,6 +346,43 @@ test.for([true, false])(
 
     await discardSourceWork({ jobId: peer, pendingId }, usenetSource, { rejected: true });
     assert.equal(remove.mock.calls.length, Number(keepImport));
+  },
+);
+
+test.for(["wrong track", "no audio", "unmapped"])(
+  "SABnzbd single-track fallback only removes a readable rejected release (%s)",
+  async (kind, t) => {
+    const group = "sab-single-" + kind;
+    const album = await makeAlbum(t, group);
+    const folder = join(state.baseDir, group + "-download");
+    if (kind === "wrong track") await writeTracks(folder, ["Wrong track"], [7]);
+    if (kind === "no audio") {
+      await mkdir(folder);
+      await writeFile(join(folder, "cover.jpg"), "cover");
+    }
+    const client = getDownloadClient("sabnzbd");
+    const pendingId = "sabnzbd:" + group;
+    downloadTracker.setDownloading(album.payload.jobId);
+    downloadTracker.updateDownloadMetadata(album.payload.jobId, {
+      downloadSource: "usenet",
+      downloadClientId: pendingId,
+    });
+    vi.spyOn(client, "getHistoryItem").mockResolvedValue({
+      nzo_id: group,
+      status: "Completed",
+      storage: folder,
+    });
+    const remove = vi.spyOn(client, "deleteHistoryItem").mockImplementation(async (_, options) => {
+      assert.equal(await options?.canDelete?.(), true);
+      await rm(folder, { recursive: true });
+      return true;
+    });
+    await assert.rejects(
+      runUsenet({ ...album.payload, albumGrab: false, phase: "poll", pendingId }),
+      kind === "wrong track" ? /album without the track/ : /without audio files/,
+    );
+    assert.equal(remove.mock.calls.length, Number(kind !== "unmapped"));
+    await assert.rejects(stat(folder), { code: "ENOENT" });
   },
 );
 

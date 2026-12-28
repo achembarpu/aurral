@@ -68,6 +68,7 @@ import { coreAlbumTitle, inOtherScript } from "../trackMatching/titleText.ts";
 import {
   DownloadFailedError,
   DownloadUnlistedError,
+  DownloadRejectedError,
   DownloadSourceError,
   NATIVE_SOURCE_IDS,
   statusResult,
@@ -594,8 +595,7 @@ async function albumTrackDownloaded(step: Step) {
     },
   });
   if (filePath) return trackDownloaded(step, filePath, { isrcRecordingMbid });
-  step.deny();
-  throw new DownloadSourceError("downloaded an album without the track");
+  throw new DownloadRejectedError("downloaded an album without the track");
 }
 
 const PLACEHOLDER_TRACK_TITLE = /^(?:(?:audio\s*)?track|disc|cd|side|part)\s*[a-z0-9]{1,3}$/iu;
@@ -801,7 +801,7 @@ function nextPollSeconds(payload: SourcePayload) {
 
 async function downloadFailed(step: Step, error: DownloadSourceError) {
   const { payload, source, job } = step;
-  await step.discard();
+  await step.discard({rejected:error instanceof DownloadRejectedError});
   if (!step.isActive) return null;
   if (error instanceof DownloadFailedError) {
     if (step.isAlbum) blockAlbumGrabSource(payload, albumGrabJobs(payload));
