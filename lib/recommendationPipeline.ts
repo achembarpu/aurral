@@ -1380,6 +1380,21 @@ const mergeListFields = (
   ];
 };
 
+const mergeTasteEvidence = (
+  existing: MergedRecommendation,
+  recommendation: DiscoveryRecommendation,
+) => {
+  // A new refresh supersedes the previous taste evidence for this artist.
+  if (
+    existing.recommendationPoolState === "fresh" &&
+    recommendation.recommendationPoolState === "retained"
+  )
+    return;
+  existing.discoveryTier = existing.discoveryTier || recommendation.discoveryTier || "balanced";
+  mergeNumericFields(existing, recommendation);
+  mergeListFields(existing, recommendation);
+};
+
 const mergeIntoExistingRecommendation = (
   existing: MergedRecommendation,
   recommendation: DiscoveryRecommendation,
@@ -1390,9 +1405,7 @@ const mergeIntoExistingRecommendation = (
   existing.image = existing.image || recommendation.image || null;
   existing.popularityLabel = existing.popularityLabel || recommendation.popularityLabel || null;
   existing.popularityRank = existing.popularityRank || recommendation.popularityRank || null;
-  existing.discoveryTier = existing.discoveryTier || recommendation.discoveryTier || "balanced";
-  mergeNumericFields(existing, recommendation);
-  mergeListFields(existing, recommendation);
+  mergeTasteEvidence(existing, recommendation);
 };
 
 const resolveMergeIdentity = (
