@@ -148,8 +148,8 @@ const trackPlays = (userId: number, now: number) =>
     now,
   );
 
-const latestPlayStmt = db.prepare<[number], { id: number | null }>(
-  "SELECT MAX(id) AS id FROM taste_plays WHERE user_id = ?",
+const latestPlayStmt = db.prepare<[number], { id: number }>(
+  "SELECT id FROM taste_plays WHERE user_id = ? ORDER BY id DESC LIMIT 1",
 );
 
 const decadesStmt = db.prepare<[number, number], { decade: number; tracks: number }>(`

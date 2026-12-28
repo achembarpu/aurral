@@ -126,6 +126,7 @@ test("listening mixes rank Library tracks by when and how often they were played
   const daft = addArtist("Daft", 12, ["idm"]);
   addArtist("Aphex", 6, ["idm"]);
   addArtist("Autechre", 6, ["idm"]);
+  db.prepare("UPDATE library_tracks SET title = 'ÉCHO' WHERE id = ?").run(boards.tracks[2]!.id);
   boards.tracks.forEach((track, index) => {
     const id =
       index % 3 === 0
@@ -133,7 +134,7 @@ test("listening mixes rank Library tracks by when and how often they were played
         : index % 3 === 1
           ? `song:${encodeURIComponent(`track:Boards:${index}`)}`
           : `plex:${index}`;
-    play(id, track.title, "Boards", 14 - index, 3);
+    play(id, index === 2 ? "Écho" : track.title.toUpperCase(), "Boards", 14 - index, 3);
   });
   caribou.tracks.forEach((track, index) =>
     play(index === 0 ? "999999" : String(track.id), track.title, "Caribou", 3, 120),
