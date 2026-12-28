@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import path from "path";
 import Database from "better-sqlite3";
 import * as v from "valibot";
@@ -501,11 +502,27 @@ async function copyDownloadedFile(from: string, to: string) {
   });
 }
 
+// A shared mount can briefly cache a negative lookup after a successful copy.
+async function statNewCopy(file: string) {
+  for (const waitMs of [25, 100, 250, 500, 1000]) {
+    try {
+      return await fs.stat(file);
+    } catch (error) {
+      if (asAppError(error)?.code !== "ENOENT") throw error;
+    }
+    await delay(waitMs);
+  }
+  return fs.stat(file);
+}
+
 async function copyAndPublish(sourcePath: string, targetPath: string) {
   const tempTarget = buildImportTempPath(targetPath);
   try {
     await copyDownloadedFile(sourcePath, tempTarget);
-    const [sourceStat, tempStat] = await Promise.all([fs.stat(sourcePath), fs.stat(tempTarget)]);
+    const [sourceStat, tempStat] = await Promise.all([
+      fs.stat(sourcePath),
+      statNewCopy(tempTarget),
+    ]);
     if (sourceStat.size !== tempStat.size) {
       throw new Error("Imported file copy did not match source size");
     }
