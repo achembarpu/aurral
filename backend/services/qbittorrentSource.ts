@@ -380,7 +380,13 @@ export const qbittorrentSource = {
         const imported = tagList(torrent.tags).includes(IMPORTED_TAG);
         if (torrent.private === true || imported) saveKeptFiles(id, paths);
         const files = await qbittorrentClient.torrentFiles(torrent.hash);
-        if (torrent.private !== true && !shared && !imported && !files.some(file => file.size > 0 && paths.includes(file.name))) throw new DownloadFailedError("The torrent has no selected files");
+        if (
+          torrent.private !== true &&
+          !shared &&
+          !imported &&
+          !files.some((file) => file.size > 0 && paths.includes(file.name))
+        )
+          throw new DownloadFailedError("The torrent has no selected files");
         await qbittorrentClient.wantFiles(
           torrent.hash,
           files

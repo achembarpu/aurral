@@ -562,7 +562,7 @@ function isArtistCreditedOnRelease(base: ResolvedTrack, album: ReleaseContext) {
 function catalogueRecordingCredit(base: ResolvedTrack, album: ReleaseContext, recording: string) {
   const matches = new Map<string, { title: string; artist: NormalizedAlbum["artists"][number] }>();
   const requested = titleKey(base.trackName);
-  for (const track of album.identityTracks ?? []) {
+  for (const track of album.identityTracks) {
     if (
       ![track.recordingId, ...track.recordingAliases].some((id) => id?.toLowerCase() === recording)
     )
@@ -609,7 +609,7 @@ function followRecordingTitle(base: ResolvedTrack, album: ReleaseContext) {
   )
     return base;
   const names = new Set(
-    (album.identityTracks ?? [])
+    album.identityTracks
       .filter(
         (entry) =>
           !base.durationMs ||
@@ -654,7 +654,10 @@ async function verifyExistingAlbumMbid(base: ResolvedTrack) {
     clearAlbumIdentity(base);
     return none;
   }
-  const creditedTrack = correctUncreditedCatalogueTrack(followRecordingTitle(base, release), release);
+  const creditedTrack = correctUncreditedCatalogueTrack(
+    followRecordingTitle(base, release),
+    release,
+  );
   const { renamed, credited, givesWay, recording } = compareAlbum(creditedTrack, release);
   if (givesWay || !credited || !(await holdsTrack(base.albumMbid, creditedTrack))) {
     clearAlbumIdentity(base);

@@ -288,9 +288,9 @@ class Step {
     return this.helpers.failOrTryNextSource(this.payload, this.job, reason, details);
   }
 
-  async reject(reason: string,rejected:boolean) {
+  async reject(reason: string, rejected: boolean) {
     this.deny();
-    await this.discard({rejected});
+    await this.discard({ rejected });
     return this.nextOrFail(reason);
   }
 
@@ -801,7 +801,7 @@ function nextPollSeconds(payload: SourcePayload) {
 
 async function downloadFailed(step: Step, error: DownloadSourceError) {
   const { payload, source, job } = step;
-  await step.discard({rejected:error instanceof DownloadRejectedError});
+  await step.discard({ rejected: error instanceof DownloadRejectedError });
   if (!step.isActive) return null;
   if (error instanceof DownloadFailedError) {
     if (step.isAlbum) blockAlbumGrabSource(payload, albumGrabJobs(payload));
@@ -1146,10 +1146,12 @@ async function handleAlbumFinalize(step: Step) {
         fallbackScanned: false,
         isrcRecordingMbid: null,
       },
-      onRejected: () => {rejected=true;},
+      onRejected: () => {
+        rejected = true;
+      },
       onImported: (file) => {
         imported = true;
-        if(file) importPaths.push(file);
+        if (file) importPaths.push(file);
       },
     },
   );
@@ -1206,7 +1208,7 @@ async function holdFile(step: Step, filePath: string, reason: string | null) {
         error: error instanceof Error ? error.message : String(error),
       });
     });
-  await step.discard({rejected: true});
+  await step.discard({ rejected: true });
   const heldForReview = holdForReview(job, { source: source.id, sourcePath: heldPath, reason });
   return step
     .with({ pendingId: null, downloadedPath: null, heldForReview })
@@ -1241,10 +1243,15 @@ async function importFile(step: Step, filePath: string, quality: Validation["qua
         preserveSource,
         job,
       });
-      await writeImportedFileMetadata(committedFinalPath,step.track,{source:step.source.id,jobId:job.id,cover,keepSourceAlbum});
+      await writeImportedFileMetadata(committedFinalPath, step.track, {
+        source: step.source.id,
+        jobId: job.id,
+        cover,
+        keepSourceAlbum,
+      });
     }
     const album = candidate?.resolvedAlbumName;
-    const outcome = {recorded:false};
+    const outcome = { recorded: false };
     const result = await finalizePipelineJobSuccess({
       downloadTracker,
       job,
@@ -1294,7 +1301,7 @@ async function handleFinalize(step: Step) {
     await step.discard();
     return step.nextOrFail("download is missing its file");
   }
-  const { valid, blocked, reason, quality,decision } = await validateFile(step, filePath);
+  const { valid, blocked, reason, quality, decision } = await validateFile(step, filePath);
   if (!step.isActive) {
     await step.discard();
     return null;
@@ -1305,7 +1312,10 @@ async function handleFinalize(step: Step) {
   const problem = valid ? `${getSourceLabel(source.id)}: ${payload.review}` : reason;
   if ((valid || blocked) && !payload.heldForReview && !payload.importedFiles)
     return holdFile(step, filePath, problem);
-  return step.reject(problem || "download failed track validation",decision === POST_DOWNLOAD_DECISIONS.CONFLICTED);
+  return step.reject(
+    problem || "download failed track validation",
+    decision === POST_DOWNLOAD_DECISIONS.CONFLICTED,
+  );
 }
 
 function handleStep(step: Step) {

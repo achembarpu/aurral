@@ -250,7 +250,8 @@ function readActualTitleFields(
 ) {
   const taggedTitle = readTagText(common.title) || readTagText(sourceMetadata?.title);
   const filenameTitle = taggedTitle ? null : stripLeadingTrackNumber(baseName);
-  const title = taggedTitle || (filenameTitle && isSymbolTitle(filenameTitle) ? filenameTitle : baseName);
+  const title =
+    taggedTitle || (filenameTitle && isSymbolTitle(filenameTitle) ? filenameTitle : baseName);
   return {
     title,
     filenameTitle,

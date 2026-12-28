@@ -1040,6 +1040,12 @@ function columnsOfStatus(job: DownloadJob) {
 const trimOrNull = (value: string | number | null | undefined) =>
   value ? String(value).trim() || null : null;
 
+function resolvedNames(metadata: Partial<DownloadTrackInput>) {
+  const artistName = metadata.artistName?.trim();
+  const trackName = metadata.trackName?.trim();
+  return { ...(artistName && { artistName }), ...(trackName && { trackName }) };
+}
+
 const trackFieldsOf = (track: Partial<DownloadTrackInput>) => ({
   albumName: trimOrNull(track.albumName),
   reason: trimOrNull(track.reason),
@@ -2077,16 +2083,15 @@ export class DownloadTracker {
     return this._change(job, { finalPath: path.resolve(finalPath) });
   }
 
-  updateMetadata(id: string, metadata: Partial<DownloadTrackInput> = {}, {useResolvedNames=false}={}) {
+  updateMetadata(
+    id: string,
+    metadata: Partial<DownloadTrackInput> = {},
+    { useResolvedNames = false } = {},
+  ) {
     const job = this.getJob(id);
     if (!job || typeof metadata !== "object") return false;
     const values: JobValues & Record<string, unknown> = trackFieldsOf(metadata);
-    if (useResolvedNames) {
-      for (const key of ["artistName", "trackName"] as const) {
-        const name = metadata[key]?.trim();
-        if (name) values[key] = name;
-      }
-    }
+    if (useResolvedNames) Object.assign(values, resolvedNames(metadata));
     const stored = columnsOf(job);
     for (const key of Object.keys(values)) {
       if (!(key in metadata) || toColumn(values[key]) === stored[COLUMNS[key] ?? ""])
@@ -2403,13 +2408,13 @@ export class DownloadTracker {
   }
 
   detachedAlbumJob(
-    group: string,
+    group: string | null,
     artist: string | null,
     album: string,
     title: string,
     trackMbid: string | null,
   ) {
-    if (!trackMbid || !artist || !isSymbolTitle(title)) return null;
+    if (!group || !trackMbid || !artist || !isSymbolTitle(title)) return null;
     const row = db
       .prepare<[string, string, string, string], Pick<DownloadJobsRow, "id">>(`
  SELECT id FROM download_jobs WHERE owner_type='library' AND request_kind='album'

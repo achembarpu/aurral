@@ -947,7 +947,7 @@ test("a missing search reuses a detached album job and restores its recording be
   });
   const track = requireFixture(tracks[1]);
   db.prepare(
-    "UPDATE library_albums SET metadata_json=json_set(metadata_json, '$.requestedRelease','edition') WHERE id=?",
+    "UPDATE library_albums SET metadata_json=json_set(coalesce(metadata_json,'{}'), '$.requestedRelease','edition') WHERE id=?",
   ).run(album.id);
   db.prepare("UPDATE library_tracks SET title='🌈' WHERE id=?").run(track.id);
   db.prepare(

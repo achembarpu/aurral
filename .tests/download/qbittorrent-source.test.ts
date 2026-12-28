@@ -519,7 +519,7 @@ test.for(["stoppedUP", "pausedUP"])(
       files: [{ name: "Tide.flac", size: 5, priority: 0 }],
     };
     fake.torrents = [torrent];
-    assert.deepEqual(await qbittorrentSource.inFlight([id]), new Set());
+    assert.deepEqual(await qbittorrentSource.inFlight([id]), new Map());
     await assert.rejects(qbittorrentSource.status({ id, directory }), /no selected files/);
     torrent.files[0]!.priority = 1;
     assert.deepEqual(await qbittorrentSource.status({ id, directory }), { done: false });
@@ -542,7 +542,7 @@ test("a second track selection cannot disable every file of an already narrowed 
   };
   fake.torrents = [torrent];
   await assert.rejects(
-    qbittorrentSource.albums.files.keep({ id, paths: ["Tide.flac"] }),
+    qbittorrentSource.albums.files.keep({ id, paths: ["Missing.flac"] }),
     /no selected files/,
   );
   assert.deepEqual(

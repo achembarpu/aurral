@@ -266,6 +266,16 @@ const artistMbidOf = (artist: ArtistMatchFields) =>
     .map((value) => String(value ?? "").trim())
     .find((value) => UUID_REGEX.test(value)) || null;
 
+function focusDirection(filters: FlowFilters, seeds: string[]) {
+  return [
+    filters.tags.size > 0 ? "Match the genres " + [...filters.tags.values()].join(", ") : "",
+    seeds.length > 0 ? "Match the sound of " + seeds.slice(0, 5).join(", ") : "",
+  ]
+    .filter(Boolean)
+    .join(". ")
+    .slice(0, 500);
+}
+
 export class FlowTrackSource {
   declare artistTopTagsCache: BoundedMap<string, ArtistTagsCacheEntry>;
   declare artistTopTracksCache: BoundedMap<string, ArtistTopTracksCacheEntry>;
@@ -1321,7 +1331,7 @@ export class FlowTrackSource {
       ...shuffle(added),
       ...pool.filter((artist) => !matchesArtistKeys(artist, libraryArtistKeys)),
     ];
-    const tracks=await this._harvestArtists(lastRunLast(candidates, lastRunArtistKeys), limit, {
+    const tracks = await this._harvestArtists(lastRunLast(candidates, lastRunArtistKeys), limit, {
       filters,
       excludeArtistKeys,
       blockedTags,
@@ -1336,13 +1346,7 @@ export class FlowTrackSource {
     });
     const firstRepeat = tracks.findIndex((track) => matchesArtistKeys(track, lastRunArtistKeys));
     const boundary = firstRepeat === -1 ? tracks.length : firstRepeat;
-    const direction = [
-      filters.tags.size > 0 ? "Match the genres " + [...filters.tags.values()].join(", ") : "",
-      seeds.length > 0 ? "Match the sound of " + seeds.slice(0, 5).join(", ") : "",
-    ]
-      .filter(Boolean)
-      .join(". ")
-      .slice(0, 500);
+    const direction = focusDirection(filters, seeds);
     const ranked = await rankFocusTracks(tracks.slice(0, boundary), direction);
     return [...ranked, ...tracks.slice(boundary)];
   }
