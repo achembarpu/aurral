@@ -366,10 +366,15 @@ test("commitDownloadedFile waits for a new copy to become visible on a share", a
     if (String(file).includes(".aurral-import-") && ++probes === 1) {
       throw Object.assign(new Error("not visible yet"), { code: "ENOENT" });
     }
+    if (String(file).includes(".aurral-import-") && probes === 2) {
+      const stale = await stat(file);
+      stale.size = 0;
+      return stale;
+    }
     return stat(file, options);
   });
   assert.equal(await commitDownloadedFile(source, target, { preserveSource: true }), target);
-  assert.ok(probes >= 2);
+  assert.ok(probes >= 3);
   assert.equal(await fs.readFile(target, "utf8"), "audio");
   assert.deepEqual((await fs.readdir(root)).sort(), ["source.flac", "target.flac"]);
 });

@@ -502,11 +502,12 @@ async function copyDownloadedFile(from: string, to: string) {
   });
 }
 
-// A shared mount can briefly cache a negative lookup after a successful copy.
-async function statNewCopy(file: string) {
+// A shared mount can briefly cache a missing entry or a partial size after a copy.
+async function statNewCopy(file: string, expectedSize: number) {
   for (const waitMs of [25, 100, 250, 500, 1000]) {
     try {
-      return await fs.stat(file);
+      const current = await fs.stat(file);
+      if (current.size >= expectedSize) return current;
     } catch (error) {
       if (asAppError(error)?.code !== "ENOENT") throw error;
     }
@@ -519,10 +520,8 @@ async function copyAndPublish(sourcePath: string, targetPath: string) {
   const tempTarget = buildImportTempPath(targetPath);
   try {
     await copyDownloadedFile(sourcePath, tempTarget);
-    const [sourceStat, tempStat] = await Promise.all([
-      fs.stat(sourcePath),
-      statNewCopy(tempTarget),
-    ]);
+    const sourceStat = await fs.stat(sourcePath);
+    const tempStat = await statNewCopy(tempTarget, sourceStat.size);
     if (sourceStat.size !== tempStat.size) {
       throw new Error("Imported file copy did not match source size");
     }
