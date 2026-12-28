@@ -32,7 +32,7 @@ type MatchPolicy = {
 };
 
 export const MATCH_POLICY: MatchPolicy = Object.freeze({
-  version: "aurral-native-6",
+  version: "aurral-native-7",
   maxDurationGapMs: MAX_DURATION_GAP_MS,
   selectedDurationGapMs: 2000,
   minTitleSimilarity: 0.7,
@@ -402,7 +402,7 @@ type PreparedTitleVariant = {
 function toPreparedTitleVariant(raw: string | null | undefined): PreparedTitleVariant | null {
   const stripped = stripMatchTitleNoise(raw);
   const core = normalizeMatchText(stripped);
-  const key = exactTitleText(stripped);
+  const key = normalizeNumberedPart(exactTitleText(stripped));
   if (!key) return null;
   const mixed = isMixedScript(stripped);
   const renditions = mixed
@@ -676,6 +676,18 @@ function collectTitleAndVariantContradictions(
 ) {
   if (hasPreparedNonLatinTitleContradiction(prepared, candidate.title, policy.minTitleSimilarity)) {
     contradictions.push("title");
+  }
+  const requestedPart = numberedPart(prepared.titleKey);
+  if (
+    requestedPart &&
+    [candidate.title, candidate.fileNameTitle].some((title) => {
+      const offeredPart = numberedPart(titleKey(title));
+      return (
+        offeredPart && offeredPart[1] === requestedPart[1] && offeredPart[2] !== requestedPart[2]
+      );
+    })
+  ) {
+    contradictions.push("numbered-part");
   }
   const offeredTitle = [candidate.versionTitle || candidate.title, candidate.fileNameTitle]
     .filter(Boolean)
@@ -1032,9 +1044,17 @@ export function verifyDownloadedRecording(
   return { decision, ...result, policyVersion: policy.version };
 }
 
+function normalizeNumberedPart(key: string) {
+  return key.replace(/ pt (\d+)$/u, " part $1");
+}
+
+function numberedPart(key: string) {
+  return /^(.+) part (\d+)$/u.exec(key);
+}
+
 // The comparable core of a title, without versions, guests, and promotion.
 export function titleKey(title: string | null | undefined) {
-  return titleMatchText(coreMatchTitle(title));
+  return normalizeNumberedPart(titleMatchText(coreMatchTitle(title)));
 }
 
 export function titleSimilarity(

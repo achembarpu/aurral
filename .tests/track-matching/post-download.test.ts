@@ -1815,3 +1815,36 @@ test("a MusicBrainz release track ID is not read as a conflicting recording ID (
   });
   assert.equal(validated.decision, POST_DOWNLOAD_DECISIONS.VERIFIED);
 });
+
+test("numbered song parts allow standard abbreviations and reject a different part", async () => {
+  const validate = (title: string, filePath = "/staging/12.flac", duration = 74.533) =>
+    validateDownloadedTrackFile({
+      request: {
+        artistName: "Pink Floyd",
+        trackName: "Another Brick in the Wall, Part 3",
+        albumName: "The Wall",
+        durationMs: 77533,
+      },
+      filePath,
+      source: "usenet",
+      options: {
+        strict: true,
+        parseFile: stubParseFile(
+          stubParsed({ title, artist: "Pink Floyd", album: "The Wall" }, duration),
+        ),
+      },
+    });
+
+  assert.equal((await validate("Another Brick in the Wall, Pt. 3")).valid, true);
+  for (const result of [
+    await validate("Another Brick in the Wall, Pt. 2", undefined, 77.533),
+    await validate(
+      "Another Brick in the Wall, Part 3",
+      "/staging/Pink Floyd - Another Brick in the Wall, Pt. 2.flac",
+      77.533,
+    ),
+  ]) {
+    assert.equal(result.decision, POST_DOWNLOAD_DECISIONS.CONFLICTED);
+    assert.ok(result.contradictions?.includes("numbered-part"));
+  }
+});
