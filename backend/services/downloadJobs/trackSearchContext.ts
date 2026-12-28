@@ -1,3 +1,4 @@
+import { isSymbolTitle } from "../providers/metadataRanking.ts";
 import { guessArtistMbid } from "../artistMatch.ts";
 import { findTrackReleaseGroup } from "../apiClients/crossProvider.ts";
 import { searchDeezerTracks } from "../apiClients/deezer.ts";
@@ -342,10 +343,13 @@ function mergedRecordingIds(release: ReleaseContext, recordingMbid: string | nul
   return [...new Set(merged)].filter((id) => id && id !== current);
 }
 
-function mapReleaseContextTracks(release: Pick<NormalizedRelease, "tracks"> | null | undefined) {
-  const source = release?.tracks ?? [];
+function mapReleaseContextTracks(
+  release: Pick<NormalizedRelease, "tracks" | "id"> | null | undefined,
+) {
+  const source = Array.isArray(release?.tracks) ? release.tracks : [];
   const releaseTrackTitles = source.map((track) => track.title).filter(Boolean);
   return source.map((track) => ({
+    releaseId: release?.id,
     id: track.id || null,
     title: track.title,
     trackNumber: track.trackPosition || track.trackNumber || null,
@@ -593,6 +597,40 @@ function correctUncreditedCatalogueTrack(
   };
 }
 
+// A provider can replace a symbol with the recording's spoken name.
+// Never infer that name from the position or duration alone.
+function followRecordingTitle(base: ResolvedTrack, album: ReleaseContext) {
+  if (
+    !base.trackMbid ||
+    !isSymbolTitle(base.trackName) ||
+    !base.artistMbid ||
+    !album.artists.some((artist) => artist.id === base.artistMbid) ||
+    !matchesAlbumTitle(album.albumName, base.albumName)
+  )
+    return base;
+  const names = new Set(
+    (album.identityTracks ?? [])
+      .filter(
+        (entry) =>
+          !base.durationMs ||
+          !entry.durationMs ||
+          Math.abs(base.durationMs - entry.durationMs) <= 2000,
+      )
+      .filter(
+        (entry) =>
+          entry.recordingId === base.trackMbid &&
+          (!base.releaseMbid || entry.releaseId === base.releaseMbid) &&
+          (!base.trackNumber || entry.trackNumber === base.trackNumber) &&
+          (!base.discNumber || (entry.discNumber ?? 1) === base.discNumber) &&
+          /\p{L}/u.test(entry.title) &&
+          sameVersion(base.trackName, entry.title),
+      )
+      .map((entry) => entry.title),
+  );
+  const [name] = names;
+  return names.size === 1 && name ? { ...base, trackName: name } : base;
+}
+
 // An album that lists the track's recording is its album under any name, so a
 // source that names another edition or a single keeps the IDs it was matched
 // to. A release that is not the artist's own, such as a compilation or a
@@ -616,7 +654,7 @@ async function verifyExistingAlbumMbid(base: ResolvedTrack) {
     clearAlbumIdentity(base);
     return none;
   }
-  const creditedTrack = correctUncreditedCatalogueTrack(base, release);
+  const creditedTrack = correctUncreditedCatalogueTrack(followRecordingTitle(base, release), release);
   const { renamed, credited, givesWay, recording } = compareAlbum(creditedTrack, release);
   if (givesWay || !credited || !(await holdsTrack(base.albumMbid, creditedTrack))) {
     clearAlbumIdentity(base);

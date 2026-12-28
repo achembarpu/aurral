@@ -1,3 +1,4 @@
+import { isSymbolTitle } from "../providers/metadataRanking.ts";
 import { randomUUID } from "crypto";
 import { asAppError } from "../../../lib/errors.ts";
 import path from "node:path";
@@ -258,6 +259,54 @@ const selectActiveReuseNamesStmt = db.prepare<[], Pick<DownloadJobsRow, "id" | "
   `SELECT id, track_name FROM ${JOBS_TABLE}
    WHERE status IN ('pending', 'downloading') AND owner_type != 'library'`,
 );
+// Older searches discarded IDs when the catalogue stopped using a symbolic
+// title. A sibling and a unique library entry must agree before a retry.
+const detachedIdentity = db.prepare<
+  [string, string, string, string],
+  {
+    albumMbid: string;
+    releaseMbid: string | null;
+    trackMbid: string;
+    trackNumber: number;
+    discNumber: number;
+  }
+>(`
+ SELECT album.release_group_mbid AS albumMbid, track.mbid AS trackMbid,
+        json_extract(album.metadata_json, '$.requestedRelease') AS releaseMbid,
+        link.track_number AS trackNumber, link.disc_number AS discNumber
+ FROM library_albums album JOIN library_artists artist ON artist.id=album.artist_id
+ JOIN library_album_tracks link ON link.album_id=album.id
+ JOIN library_tracks track ON track.id=link.track_id
+ WHERE artist.mbid=? AND album.title=? AND track.title=? AND track.mbid IS NOT NULL
+ AND EXISTS (SELECT 1 FROM download_jobs sibling WHERE sibling.request_group_id=?
+   AND sibling.owner_type='library' AND sibling.album_mbid=album.release_group_mbid)
+ LIMIT 2
+`);
+
+function recoverAlbumIdentity(job: DownloadJob) {
+  if (
+    job.playlistType === "library" &&
+    job.requestKind === "album" &&
+    job.requestGroupId &&
+    !job.albumMbid &&
+    !job.trackMbid &&
+    job.artistMbid &&
+    job.albumName &&
+    isSymbolTitle(job.trackName)
+  ) {
+    const identities = detachedIdentity.all(
+      job.artistMbid,
+      job.albumName,
+      job.trackName,
+      job.requestGroupId,
+    );
+    const [identity] = identities;
+    if (identity && identities.length === 1)
+      return { ...identity, releaseMbid: job.releaseMbid || identity.releaseMbid };
+  }
+  return null;
+}
+
 const requestGroupStatusesStmt = db
   .prepare<[string], string>(
     `SELECT status FROM ${JOBS_TABLE}
@@ -2151,6 +2200,7 @@ export class DownloadTracker {
     this.clearSlskdDispatched(id);
     this._change(job, {
       ...NO_DOWNLOAD,
+      ...recoverAlbumIdentity(job),
       ...(ENDED_STATUSES.has(job.status) && { quickSearchedSources: [] }),
       ...(retryCycle && { albumGrabAttempted: false }),
       ...(options.cause && { cause: options.cause }),
@@ -2350,6 +2400,26 @@ export class DownloadTracker {
       tracks,
       issues,
     };
+  }
+
+  detachedAlbumJob(
+    group: string,
+    artist: string | null,
+    album: string,
+    title: string,
+    trackMbid: string | null,
+  ) {
+    if (!trackMbid || !artist || !isSymbolTitle(title)) return null;
+    const row = db
+      .prepare<[string, string, string, string], Pick<DownloadJobsRow, "id">>(`
+ SELECT id FROM download_jobs WHERE owner_type='library' AND request_kind='album'
+ AND request_group_id=? AND artist_mbid=? AND album_name=? AND track_name=?
+ AND album_mbid IS NULL AND track_mbid IS NULL AND upgrade_for_job_id IS NULL
+ ORDER BY status IN ('pending', 'downloading', 'cancel_requested') DESC, created_at DESC, rowid DESC LIMIT 1
+ `)
+      .get(group, artist, album, title);
+    const job = row?.id ? this.getJob(row.id) : null;
+    return job && recoverAlbumIdentity(job)?.trackMbid === trackMbid ? job : null;
   }
 
   getByAlbumMbids(albumMbids: Iterable<unknown>): DownloadJob[] {
