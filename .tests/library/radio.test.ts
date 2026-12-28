@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { beforeEach, test } from "vite-plus/test";
+import { beforeEach, test, vi } from "vite-plus/test";
 import { profileFromBeats } from "../../backend/services/audioProfiles/profile.ts";
 import { signedInAs } from "../helpers/honoApp.ts";
 import { seedPlaylistOwner, testUser } from "../helpers/userFixtures.ts";
@@ -732,4 +732,30 @@ test("playlist and flow radio play Library songs that aren't in them, for people
   }
   assert.equal((await radio(playlist.id, testUser(2, { permissions }))).status, 404);
   assert.equal((await radio("missing")).status, 404);
+});
+
+test("large-library fallback samples playable tracks and skips blocked artists", async () => {
+  const seed = addArtist("Seed", 1);
+  const outside = addArtist("Outside", 600);
+  addArtist("Blocked", 20);
+  addDiscoveryFeedback(userId, { action: "block_artist", artistName: "Blocked" });
+  const unavailable = outside.tracks[0]!.id;
+  db.prepare("UPDATE library_media_files SET available = 0 WHERE track_id = ?").run(unavailable);
+  const draws = vi.spyOn(Math, "random").mockImplementation(seeded(51));
+  try {
+    const picks = await buildRadio({
+      userId,
+      seed: { trackIds: [String(seed.tracks[0]!.id)] },
+      limit: 4,
+      random: seeded(9),
+      similarArtists: async () => [],
+      fill: "fallback",
+    });
+    assert.deepEqual(countByArtist(picks), { Outside: 4 });
+    assert.equal(new Set(picks).size, 4);
+    assert.ok(!picks.includes(unavailable));
+    assert.equal(draws.mock.calls.length, 48);
+  } finally {
+    draws.mockRestore();
+  }
 });
