@@ -43,6 +43,11 @@ const STOPPED_STATES = new Set(["stoppedUP", "pausedUP"]);
 const METADATA_STOPPED_STATES = new Set(["stoppedDL", "pausedDL"]);
 const downloading = (torrent: { progress: number; state: string }) =>
   torrent.progress < 1 || BUSY_STATES.has(torrent.state);
+function requireSelectedFiles(files: { priority: number; size: number }[]) {
+  if (!files.some((file) => file.priority > 0 && file.size > 0))
+    throw new DownloadFailedError("The torrent has no selected files");
+}
+
 const REJECTED_TAG = "aurral-rejected";
 const STALL_SECONDS = 60 * 60;
 const MANUAL_RESULTS = 100;
@@ -375,6 +380,7 @@ export const qbittorrentSource = {
         const imported = tagList(torrent.tags).includes(IMPORTED_TAG);
         if (torrent.private === true || imported) saveKeptFiles(id, paths);
         const files = await qbittorrentClient.torrentFiles(torrent.hash);
+        if (torrent.private !== true && !shared && !imported && !files.some(file => file.size > 0 && paths.includes(file.name))) throw new DownloadFailedError("The torrent has no selected files");
         await qbittorrentClient.wantFiles(
           torrent.hash,
           files
@@ -398,6 +404,7 @@ export const qbittorrentSource = {
           (torrent) =>
             !FAILED_STATES.has(torrent.state) &&
             !METADATA_STOPPED_STATES.has(torrent.state) &&
+            !STOPPED_STATES.has(torrent.state) &&
             !stalled(torrent) &&
             downloading(torrent),
         )
@@ -411,6 +418,9 @@ export const qbittorrentSource = {
     const torrent = await taggedTorrent(id);
     if (FAILED_STATES.has(torrent.state))
       throw new DownloadSourceError(`qBittorrent stopped the torrent: ${torrent.state}`);
+    // With no wanted bytes qBittorrent reports stoppedUP at 0% and its active clock stops.
+    if (STOPPED_STATES.has(torrent.state) && torrent.progress < 1)
+      requireSelectedFiles(await qbittorrentClient.torrentFiles(torrent.hash));
     if (stalled(torrent, since))
       throw new DownloadFailedError("qBittorrent received no data for an hour");
     if (downloading(torrent) || (await hasUnfinishedFiles(torrent.hash))) return { done: false };
