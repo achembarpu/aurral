@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import path from "path";
 import Database from "better-sqlite3";
 import * as v from "valibot";
@@ -501,11 +502,26 @@ async function copyDownloadedFile(from: string, to: string) {
   });
 }
 
+// A shared mount can briefly cache a missing entry or a partial size after a copy.
+async function statNewCopy(file: string, expectedSize: number) {
+  for (const waitMs of [25, 100, 250, 500, 1000]) {
+    try {
+      const current = await fs.stat(file);
+      if (current.size >= expectedSize) return current;
+    } catch (error) {
+      if (asAppError(error)?.code !== "ENOENT") throw error;
+    }
+    await delay(waitMs);
+  }
+  return fs.stat(file);
+}
+
 async function copyAndPublish(sourcePath: string, targetPath: string) {
   const tempTarget = buildImportTempPath(targetPath);
   try {
     await copyDownloadedFile(sourcePath, tempTarget);
-    const [sourceStat, tempStat] = await Promise.all([fs.stat(sourcePath), fs.stat(tempTarget)]);
+    const sourceStat = await fs.stat(sourcePath);
+    const tempStat = await statNewCopy(tempTarget, sourceStat.size);
     if (sourceStat.size !== tempStat.size) {
       throw new Error("Imported file copy did not match source size");
     }
@@ -581,10 +597,16 @@ export async function writeImportedFileMetadata(
     source = "download",
     jobId = null,
     keepSourceAlbum = false,
-  }: { source?: string; jobId?: string | number | null; keepSourceAlbum?: boolean } = {},
+    cover = null,
+  }: {
+    source?: string;
+    jobId?: string | number | null;
+    keepSourceAlbum?: boolean;
+    cover?: { data: Uint8Array; format: string } | null;
+  } = {},
 ) {
   try {
-    await writeAudioMetadata(filePath, metadata, { keepSourceAlbum });
+    await writeAudioMetadata(filePath, metadata, { keepSourceAlbum, cover });
   } catch (error) {
     logger.warn(source, "Failed to write audio metadata after import", {
       jobId,
