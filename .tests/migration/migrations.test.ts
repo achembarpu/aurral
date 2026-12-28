@@ -35,12 +35,14 @@ test("each migration runs once, in order, and a later release runs only its new 
   assert.equal(version(db), 3);
 });
 
-test.each([59, 64])("upgrades the deployed Library Sync schema at migration %i", (forkVersion) => {
-  const db = new Database(":memory:");
-  try {
-    db.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
-    migrate(db, migrations.slice(0, forkVersion - 1));
-    db.exec(`
+test.each([59, 64, 88])(
+  "upgrades the deployed Library Sync schema at migration %i",
+  (forkVersion) => {
+    const db = new Database(":memory:");
+    try {
+      db.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+      migrate(db, migrations.slice(0, forkVersion - 1));
+      db.exec(`
       CREATE TABLE offline_media_digests (
         path TEXT PRIMARY KEY NOT NULL,
         fingerprint TEXT NOT NULL,
@@ -50,24 +52,30 @@ test.each([59, 64])("upgrades the deployed Library Sync schema at migration %i",
       PRAGMA user_version = ${forkVersion};
     `);
 
-    migrate(db);
-    migrate(db);
+      migrate(db);
+      migrate(db);
 
-    assert.equal(version(db), migrations.length);
-    assert.ok(
-      db
-        .prepare("SELECT 1 FROM pragma_table_info('subsonic_stars') WHERE name = 'catalog_json'")
-        .get(),
-    );
-    assert.ok(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'smart_repeat_plans'").get());
-    assert.deepEqual(db.prepare("SELECT * FROM offline_media_digests").all(), [
-      { path: "song.flac", fingerprint: "fingerprint", digest: "digest" },
-    ]);
-    assert.equal(db.pragma("integrity_check", { simple: true }), "ok");
-  } finally {
-    db.close();
-  }
-});
+      assert.equal(version(db), migrations.length);
+      assert.ok(
+        db
+          .prepare("SELECT 1 FROM pragma_table_info('subsonic_stars') WHERE name = 'catalog_json'")
+          .get(),
+      );
+      assert.ok(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'smart_repeat_plans'").get());
+      assert.ok(
+        db
+          .prepare("SELECT 1 FROM pragma_table_info('library_album_tracks') WHERE name = 'saved'")
+          .get(),
+      );
+      assert.deepEqual(db.prepare("SELECT * FROM offline_media_digests").all(), [
+        { path: "song.flac", fingerprint: "fingerprint", digest: "digest" },
+      ]);
+      assert.equal(db.pragma("integrity_check", { simple: true }), "ok");
+    } finally {
+      db.close();
+    }
+  },
+);
 
 test("a failed migration leaves the database as it was", () => {
   const db = new Database(":memory:");
