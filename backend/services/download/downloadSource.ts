@@ -89,6 +89,8 @@ export class DownloadFailedError extends DownloadSourceError {}
 // The client doesn't list the download. It may only just have accepted it, so
 // this counts as a failure from the first regular poll on.
 export class DownloadUnlistedError extends DownloadSourceError {}
+// A client failure alone never authorizes removal of a completed release.
+export class DownloadRejectedError extends DownloadFailedError {}
 
 // The source asks for a break until `retryAt`. Trying another result now would
 // only use up more of what it allows.
@@ -185,4 +187,8 @@ export type DownloadSource = {
   }) => Promise<v.InferOutput<typeof statusResult>>;
   inFlight?: (ids: string[]) => Promise<ReadonlyMap<string, number | null>>;
   discard?: (id: string) => Promise<void>;
+  // Remove a completed download after a verified import or explicit rejection.
+  cleanupCompleted?: (
+    id: string,
+  ) => ((canDelete: () => Promise<boolean>) => Promise<void>) | undefined;
 };

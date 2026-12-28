@@ -20,6 +20,7 @@ import {
 import { deferForInactiveOwner } from "../downloadJobs/playlistOwnerStatus.ts";
 import { AURRAL_FLOWS_DIR, resolveDownloadRoot } from "../downloadPaths.ts";
 import { readOnlyFolderPaths } from "../libraryFolders.ts";
+import { canRemoveCompletedDownload, rememberImport } from "./importReceipt.ts";
 import { isLibraryScanActive, scheduleLibraryScan } from "../libraryScanWorker.ts";
 import { writeAudioCover } from "../audioTags.ts";
 import {
@@ -51,6 +52,7 @@ import {
 import {
   buildSourceCandidates,
   formatNoSuitableResultsReason,
+  POST_DOWNLOAD_DECISIONS,
   selectVerifiedDownloadedFile,
   toPipelineCandidate,
   usableEvaluationEntries,
@@ -66,6 +68,7 @@ import { coreAlbumTitle, inOtherScript } from "../trackMatching/titleText.ts";
 import {
   DownloadFailedError,
   DownloadUnlistedError,
+  DownloadRejectedError,
   DownloadSourceError,
   NATIVE_SOURCE_IDS,
   statusResult,
@@ -178,6 +181,16 @@ const otherUsers = (sourceId: string, pendingId: string, except: ReadonlySet<str
     .getByDownloadClientId(pendingId)
     .some((job) => !except.has(job.id) && usesDownload(job, sourceId, pendingId));
 
+const pendingDownloadUsers = (sourceId: string, pendingId: string, except: ReadonlySet<string>) =>
+  downloadTracker
+    .getByDownloadClientId(pendingId)
+    .some(
+      (job) =>
+        !except.has(job.id) &&
+        job.downloadSource === sourceId &&
+        (job.status === "pending" || job.status === "downloading" || job.status === "blocked"),
+    );
+
 // One queued step of a download, with the job and source it belongs to.
 class Step {
   readonly payload: SourcePayload;
@@ -275,9 +288,9 @@ class Step {
     return this.helpers.failOrTryNextSource(this.payload, this.job, reason, details);
   }
 
-  async reject(reason: string) {
+  async reject(reason: string, rejected: boolean) {
     this.deny();
-    await this.discard();
+    await this.discard({ rejected });
     return this.nextOrFail(reason);
   }
 
@@ -352,16 +365,40 @@ async function resolveDownloadedFile(directory: string, returned: string) {
   return filePath;
 }
 
-// A job is done with what its step started: the folder Aurral gave it, and
-// the source's own download once no other job takes a track from it. A
-// download Aurral imported from stays with the source, so a torrent seeds.
-// Synchronous from releasing the job to checking for others, so the last of
-// two jobs finishing at once removes the download.
+async function settleSourceHandover({
+  directory,
+  hasUsers,
+  cleanupCompleted,
+  rejected,
+  discard,
+  onDiscardError,
+}: {
+  directory: string;
+  hasUsers: () => boolean;
+  cleanupCompleted: ReturnType<NonNullable<DownloadSource["cleanupCompleted"]>>;
+  rejected: boolean;
+  discard?: () => Promise<unknown>;
+  onDiscardError: (error: unknown) => void;
+}) {
+  const canDelete = async () =>
+    (await canRemoveCompletedDownload(directory, rejected)) && !hasUsers();
+  if (cleanupCompleted && (await canDelete())) {
+    await cleanupCompleted(canDelete).catch(onDiscardError);
+  } else if (discard && !hasUsers()) {
+    await discard().catch(onDiscardError);
+  }
+  if (!hasUsers()) await cleanup(directory);
+}
+
+// Release the job's hold on its download. The last consumer cleans up the
+// shared handover. Torrents keep seeding. A failed import keeps its SABnzbd source.
 export async function discardSourceWork(
   payload: Pick<SourcePayload, "jobId" | "pendingId">,
   source: DownloadSource,
   {
     imported = false,
+    rejected = false,
+    importPaths = [],
     except = new Set([payload.jobId]),
     onDiscardError = (error: unknown) =>
       logger.warn(source.id, "Could not remove a download", {
@@ -371,17 +408,69 @@ export async function discardSourceWork(
       }),
   }: {
     imported?: boolean;
+    rejected?: boolean;
+    importPaths?: string[];
     except?: ReadonlySet<string>;
     onDiscardError?: (error: unknown) => void;
   } = {},
 ) {
   const { pendingId } = payload;
+  const stage = stagingDir(source, payload.jobId);
+  if (pendingId)
+    return releaseSourceHandover({
+      pendingId,
+      stage,
+      source,
+      importPaths,
+      except,
+      imported,
+      rejected,
+      onDiscardError,
+    });
   for (const jobId of except) downloadTracker.releaseDownloadClient(jobId);
-  const last = !pendingId || !otherUsers(source.id, pendingId, except);
-  await cleanup(stagingDir(source, payload.jobId));
-  if (!pendingId || !last) return;
-  if (!imported && source.discard) await source.discard(pendingId).catch(onDiscardError);
-  await cleanup(handoverDir(source, pendingId));
+  await cleanup(stage);
+}
+
+async function releaseSourceHandover({
+  pendingId,
+  stage,
+  source,
+  importPaths,
+  except,
+  imported,
+  rejected,
+  onDiscardError,
+}: {
+  pendingId: string;
+  stage: string;
+  source: DownloadSource;
+  importPaths: string[];
+  except: ReadonlySet<string>;
+  imported: boolean;
+  rejected: boolean;
+  onDiscardError: (error: unknown) => void;
+}) {
+  const cleanupCompleted = source.cleanupCompleted?.(pendingId);
+  const directory = handoverDir(source, pendingId);
+  if (cleanupCompleted) {
+    for (const file of importPaths) await rememberImport(directory, file).catch(onDiscardError);
+  }
+  for (const jobId of except) downloadTracker.releaseDownloadClient(jobId);
+  const hasUsers = () =>
+    otherUsers(source.id, pendingId, except) ||
+    (Boolean(cleanupCompleted) && pendingDownloadUsers(source.id, pendingId, except));
+  const last = !hasUsers();
+  await cleanup(stage);
+  if (!last || hasUsers()) return;
+  const discard = imported ? undefined : source.discard?.bind(source, pendingId);
+  await settleSourceHandover({
+    directory,
+    hasUsers,
+    cleanupCompleted,
+    rejected,
+    discard,
+    onDiscardError,
+  });
 }
 
 function startSearch(step: Step) {
@@ -506,8 +595,7 @@ async function albumTrackDownloaded(step: Step) {
     },
   });
   if (filePath) return trackDownloaded(step, filePath, { isrcRecordingMbid });
-  step.deny();
-  throw new DownloadSourceError("downloaded an album without the track");
+  throw new DownloadRejectedError("downloaded an album without the track");
 }
 
 const PLACEHOLDER_TRACK_TITLE = /^(?:(?:audio\s*)?track|disc|cd|side|part)\s*[a-z0-9]{1,3}$/iu;
@@ -713,7 +801,7 @@ function nextPollSeconds(payload: SourcePayload) {
 
 async function downloadFailed(step: Step, error: DownloadSourceError) {
   const { payload, source, job } = step;
-  await step.discard();
+  await step.discard({ rejected: error instanceof DownloadRejectedError });
   if (!step.isActive) return null;
   if (error instanceof DownloadFailedError) {
     if (step.isAlbum) blockAlbumGrabSource(payload, albumGrabJobs(payload));
@@ -1040,6 +1128,8 @@ async function handlePoll(queued: Step) {
 async function handleAlbumFinalize(step: Step) {
   const { payload, source } = step;
   let imported = false;
+  let rejected = false;
+  const importPaths: string[] = [];
   const next = await finishAlbumGrab(
     { ...payload, pendingId: null },
     {
@@ -1056,12 +1146,16 @@ async function handleAlbumFinalize(step: Step) {
         fallbackScanned: false,
         isrcRecordingMbid: null,
       },
-      onImported: () => {
+      onRejected: () => {
+        rejected = true;
+      },
+      onImported: (file) => {
         imported = true;
+        if (file) importPaths.push(file);
       },
     },
   );
-  await step.discard({ imported });
+  await step.discard({ imported, rejected, importPaths });
   return next;
 }
 
@@ -1114,7 +1208,7 @@ async function holdFile(step: Step, filePath: string, reason: string | null) {
         error: error instanceof Error ? error.message : String(error),
       });
     });
-  await step.discard();
+  await step.discard({ rejected: true });
   const heldForReview = holdForReview(job, { source: source.id, sourcePath: heldPath, reason });
   return step
     .with({ pendingId: null, downloadedPath: null, heldForReview })
@@ -1151,16 +1245,27 @@ async function importFile(step: Step, filePath: string, quality: Validation["qua
         job,
       });
     }
-    await step.discard({ imported: true });
     const album = candidate?.resolvedAlbumName;
-    return finalizePipelineJobSuccess({
+    const outcome = { recorded: false };
+    const result = await finalizePipelineJobSuccess({
       downloadTracker,
       job,
       committedFinalPath,
       inPlace,
       album,
       quality,
+      onSuccess: () => {
+        outcome.recorded = true;
+      },
     });
+    const importedPath = outcome.recorded
+      ? downloadTracker.getJob(job.upgradeForJobId ?? job.id)?.finalPath
+      : null;
+    await step.discard({
+      imported: true,
+      importPaths: importedPath && !inPlace ? [importedPath] : [],
+    });
+    return result;
   });
   if (committed.cancelled) await step.discard();
   return committed.result;
@@ -1190,7 +1295,7 @@ async function handleFinalize(step: Step) {
     await step.discard();
     return step.nextOrFail("download is missing its file");
   }
-  const { valid, blocked, reason, quality } = await validateFile(step, filePath);
+  const { valid, blocked, reason, quality, decision } = await validateFile(step, filePath);
   if (!step.isActive) {
     await step.discard();
     return null;
@@ -1201,7 +1306,10 @@ async function handleFinalize(step: Step) {
   const problem = valid ? `${getSourceLabel(source.id)}: ${payload.review}` : reason;
   if ((valid || blocked) && !payload.heldForReview && !payload.importedFiles)
     return holdFile(step, filePath, problem);
-  return step.reject(problem || "download failed track validation");
+  return step.reject(
+    problem || "download failed track validation",
+    decision === POST_DOWNLOAD_DECISIONS.CONFLICTED,
+  );
 }
 
 function handleStep(step: Step) {

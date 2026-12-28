@@ -230,15 +230,11 @@ function assertSafeAncestryMatch({
   below,
   download,
   jobName,
-  otherStorages,
-  toLocal,
   clientName,
 }: {
   below: string[];
   download: string;
   jobName: string;
-  otherStorages: string[];
-  toLocal: (value: unknown) => string | null;
   clientName: string;
 }) {
   if (!below.length) return;
@@ -251,13 +247,23 @@ function assertSafeAncestryMatch({
       `${clientName} download folder is not inside ${clientName}'s completed folders`,
     );
   }
-  const holdsAnother = otherStorages.some((other) => {
-    const local = toLocal(other);
-    return local !== null && (local === download || isPathInsideRoot(local, download));
-  });
-  if (holdsAnother) {
-    throw new Error(`${clientName} download folder holds another download`);
+}
+
+async function removeReportedStorage(
+  target: string,
+  below: string[],
+  client: { key: string; name: string },
+) {
+  const entry = await fs.lstat(target);
+  if (client.key === "sabnzbd" && entry.isFile() && below.length === 0) {
+    await fs.unlink(target);
+    return;
   }
+  if (!entry.isDirectory()) throw new Error(`${client.name} download folder is not a directory`);
+
+  // Only what SABnzbd reported goes recursively, so a file that lands beside it survives.
+  await fs.rm(path.join(target, ...below), { recursive: true, force: true });
+  while (below.pop()) await fs.rmdir(path.join(target, ...below));
 }
 
 export async function removeSabnzbdDownloadFolder(
@@ -288,8 +294,6 @@ export async function removeSabnzbdDownloadFolder(
     below,
     download,
     jobName: String(historyItem?.name || "").trim(),
-    otherStorages,
-    toLocal,
     clientName: client.name,
   });
   if (parents.includes(realTarget)) {
@@ -297,13 +301,19 @@ export async function removeSabnzbdDownloadFolder(
       `${client.name} download folder is not inside ${client.name}'s completed folders`,
     );
   }
-  if (!(await fs.lstat(realTarget)).isDirectory()) {
-    throw new Error(`${client.name} download folder is not a directory`);
-  }
-
   assertNotOverlappingLibraries(realTarget, await resolveLibraryRealpaths(), client.name);
-
-  // Only what SABnzbd reported goes recursively, so a file that lands beside it survives.
-  await fs.rm(path.join(realTarget, ...below), { recursive: true, force: true });
-  while (below.pop()) await fs.rmdir(path.join(realTarget, ...below));
+  const overlaps = otherStorages.some((other) => {
+    const local = toLocal(other);
+    return (
+      local !== null &&
+      [download, realTarget].some(
+        (folder) =>
+          local === folder || isPathInsideRoot(local, folder) || isPathInsideRoot(folder, local),
+      )
+    );
+  });
+  if (overlaps) {
+    throw new Error(`${client.name} download folder holds another download`);
+  }
+  await removeReportedStorage(realTarget, below, client);
 }

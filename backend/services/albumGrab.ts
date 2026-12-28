@@ -376,7 +376,7 @@ async function importAcceptedAlbumTrack({
   inPlace: boolean;
   preserveSource: boolean;
   album: string | null;
-  onImported?: () => void;
+  onImported?: (file: string | null) => void;
   reasons: Map<string, string>;
 }): Promise<string | null> {
   const job = downloadTracker.getJob(match.jobId);
@@ -403,9 +403,9 @@ async function importAcceptedAlbumTrack({
       album,
     });
     if (committed.cancelled) return null;
-    onImported?.();
     const updatedJob = downloadTracker.getJob(job.id);
     if (updatedJob?.status === "done") {
+      onImported?.(updatedJob.finalPath);
       recordAlbumTrackState(updatedJob, importedSource);
       return committed.result;
     }
@@ -506,7 +506,7 @@ async function importAcceptedAlbumTracks({
   inPlace: boolean;
   preserveSource: boolean;
   album: string | null;
-  onImported?: () => void;
+  onImported?: (file: string | null) => void;
   reasons: Map<string, string>;
 }) {
   const importedPaths: string[] = [];
@@ -534,6 +534,21 @@ async function importAcceptedAlbumTracks({
   }
 }
 
+function reportAlbumRejection(
+  assigned: Awaited<ReturnType<typeof assignDownloadedAlbumFiles>>,
+  filePaths: string[] | undefined,
+  onRejected: (() => void) | undefined,
+) {
+  if (
+    filePaths?.length &&
+    assigned.unreadableCount === 0 &&
+    !assigned.accepted.length &&
+    assigned.rejected.length
+  ) {
+    onRejected?.();
+  }
+}
+
 export async function finishAlbumGrab<Payload extends PipelinePayload>(
   payload: Payload,
   options: {
@@ -543,7 +558,8 @@ export async function finishAlbumGrab<Payload extends PipelinePayload>(
     source: string;
     album?: string | null;
     resetFields?: Record<string, unknown>;
-    onImported?: () => void;
+    onImported?: (file: string | null) => void;
+    onRejected?: () => void;
   },
 ) {
   const { filePaths, source, onImported } = options;
@@ -558,6 +574,7 @@ export async function finishAlbumGrab<Payload extends PipelinePayload>(
   const picked = await pickedTrackMatch(payload, jobs, filePaths, manifest, source);
   if (!manifest && !picked) return fallbackAlbumGrabToTracks(payload, NO_RELEASE_REASON);
   const assigned = await assignAlbumFiles(payload, jobs, picked, manifest, filePaths, source);
+  reportAlbumRejection(assigned, filePaths, options.onRejected);
   if (assigned.rejected.length > 0) {
     logger.info(source, "Album files failed verification", {
       jobId: payload.jobId,

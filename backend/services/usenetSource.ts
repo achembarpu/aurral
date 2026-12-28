@@ -5,6 +5,7 @@ import { asAppError } from "../../lib/errors.ts";
 import {
   DownloadFailedError,
   DownloadUnlistedError,
+  DownloadRejectedError,
   DownloadSourceError,
   type AlbumQuery,
   type DownloadSource,
@@ -125,6 +126,12 @@ export async function downloadedAudioFiles(item: HistoryItem, clientKey: string)
 // download, or copies them across disks, and the client lets go of its copy.
 async function handOver(item: HistoryItem, clientKey: string, directory: string) {
   const files = await downloadedAudioFiles(item, clientKey);
+  // Missing mounts and bad path mappings also give an empty handover.
+  if (!files.length && clientKey === "sabnzbd" && item.storage) {
+    const storage = resolveLocalPath(item.storage, getPathMappings(clientKey));
+    if (await fs.stat(storage).catch(missingDownloadPath))
+      throw new DownloadRejectedError("Usenet download completed without audio files");
+  }
   for (const { file, name } of files) {
     const target = path.join(directory, name);
     await fs.mkdir(path.dirname(target), { recursive: true });
@@ -300,14 +307,16 @@ function nzbSource(id: NzbSourceId) {
       if (state === "failed")
         throw new Failed(`${label} download failed: ${item.Status || item.status || "failed"}`);
       const files = await handOver(item, client.key, directory);
-      await client
-        .deleteHistoryItem(nzbId, { deleteFiles: true, historyItem: item })
-        .catch((error: unknown) =>
-          logger.warn("usenet", `Could not remove the ${client.key} history item`, {
-            nzbId,
-            reason: failure(error),
-          }),
-        );
+      if (client.key !== "sabnzbd") {
+        await client
+          .deleteHistoryItem(nzbId, { deleteFiles: true, historyItem: item })
+          .catch((error: unknown) =>
+            logger.warn("usenet", `Could not remove the ${client.key} history item`, {
+              nzbId,
+              reason: failure(error),
+            }),
+          );
+      }
       if (files === 0)
         throw new DownloadSourceError(`${label} download completed without audio files`);
       return { done: true };
@@ -334,21 +343,38 @@ function nzbSource(id: NzbSourceId) {
       );
       return new Map(named.flat());
     },
-    // A download Aurral no longer wants leaves the client with its files.
+    cleanupCompleted(pendingId) {
+      if (!pendingId.startsWith("sabnzbd:")) return undefined;
+      return async (canDelete) => {
+        const { client, nzbId } = pendingDownload(pendingId);
+        const item = await client.getHistoryItem(nzbId);
+        if (item && historyState(item) === "success") {
+          if (
+            !(await client.deleteHistoryItem(nzbId, {
+              deleteFiles: true,
+              historyItem: item,
+              canDelete,
+            }))
+          ) {
+            throw new Error("SABnzbd did not confirm removal of the completed download");
+          }
+        }
+      };
+    },
+    // Cancellation without a verified import or an explicit rejection keeps
+    // completed SABnzbd downloads available for recovery.
     // Removal counts only once the client confirms it or no longer lists it.
     async discard(pendingId) {
       const { client, nzbId } = pendingDownload(pendingId);
       if (!client.isConfigured()) throw new Error(`${client.name} is not configured`);
-      for (const [remove, lookup] of [
-        [() => client.deleteQueueItem(nzbId), () => client.getQueueItem(nzbId)],
-        [
-          () => client.deleteHistoryItem(nzbId, { deleteFiles: true }),
-          () => client.getHistoryItem(nzbId),
-        ],
-      ] satisfies [() => Promise<unknown>, () => Promise<unknown>][]) {
-        if (!(await remove()) && (await lookup()))
-          throw new Error(`${client.name} did not confirm item removal`);
-      }
+      if (!(await client.deleteQueueItem(nzbId)) && (await client.getQueueItem(nzbId)))
+        throw new Error(`${client.name} did not confirm item removal`);
+      if (
+        client.key !== "sabnzbd" &&
+        !(await client.deleteHistoryItem(nzbId, { deleteFiles: true })) &&
+        (await client.getHistoryItem(nzbId))
+      )
+        throw new Error(`${client.name} did not confirm item removal`);
     },
   } satisfies DownloadSource;
 }
